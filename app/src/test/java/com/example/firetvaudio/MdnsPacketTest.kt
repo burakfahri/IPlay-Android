@@ -47,7 +47,8 @@ class MdnsPacketTest {
         assertTrue(a("Burak's Fire TV._airplay._tcp.local", 16))
         assertTrue(a("FireTV-ABC.local", 1))
         assertFalse(a("_raop._tcp.local", 12))
-        assertFalse(a("FireTV-ABC.local", 28))
+        assertFalse(a("FireTV-ABC.local", 16))
+        assertTrue(a("FireTV-ABC.local", 28))
         assertFalse(a("Other._airplay._tcp.local", 33))
     }
 
@@ -76,6 +77,13 @@ class MdnsPacketTest {
             Triple("Burak's Fire TV._airplay._tcp.local", 33, true),
             Triple("Burak's Fire TV._airplay._tcp.local", 16, true),
             Triple("FireTV-ABC.local", 1, true)), seen)
+    }
+
+    @Test fun `AAAA records follow A as additionals`() {
+        val b = MdnsPacket.buildResponse(recs.copy(ipv6 = listOf("fe80::4ab4:23ff:fe84:40d3")), id = 0)
+        assertEquals(2, (b[10].toInt() shl 8) or b[11].toInt())
+        val tail = b.copyOfRange(b.size - 16, b.size)
+        assertArrayEquals(java.net.InetAddress.getByName("fe80::4ab4:23ff:fe84:40d3").address, tail)
     }
 
     @Test fun `goodbye has zero TTLs`() {

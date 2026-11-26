@@ -45,8 +45,15 @@ class MdnsResponder(
 
     private fun records(ttlScale: Int = 1): MdnsPacket.Records = MdnsPacket.Records(
         instance = instance, serviceType = Constants.SERVICE_TYPE, host = hostLabel,
-        port = port, txt = txt, ipv4 = ipv4(), ttlScale = ttlScale
+        port = port, txt = txt, ipv4 = ipv4(), ipv6 = ipv6Addresses(), ttlScale = ttlScale
     )
+
+    /** IPv6 addresses of the Wi-Fi interface. iPhones have connected over fe80:: before. */
+    private fun ipv6Addresses(): List<String> = try {
+        wifiInterface()?.inetAddresses?.asSequence()
+            ?.filterIsInstance<java.net.Inet6Address>()
+            ?.map { it.hostAddress!!.substringBefore('%') }?.toList() ?: emptyList()
+    } catch (_: Exception) { emptyList() }
 
     fun start() {
         if (running) return
@@ -170,7 +177,8 @@ object MdnsPacket {
 
     data class Records(
         val instance: String, val serviceType: String, val host: String, val port: Int,
-        val txt: List<Pair<String, String>>, val ipv4: String, val ttlScale: Int = 1
+        val txt: List<Pair<String, String>>, val ipv4: String,
+        val ipv6: List<String> = emptyList(), val ttlScale: Int = 1
     ) {
         val typeName get() = "$serviceType.local"
         val instanceName get() = "$instance.$typeName"
@@ -183,7 +191,7 @@ object MdnsPacket {
             return (n == typeName.lowercase() && (q.type == TYPE_PTR || any)) ||
                 (n == metaName && (q.type == TYPE_PTR || any)) ||
                 (n == instanceName.lowercase() && (q.type == TYPE_SRV || q.type == TYPE_TXT || any)) ||
-                (n == hostName.lowercase() && (q.type == TYPE_A || any))
+                (n == hostName.lowercase() && (q.type == TYPE_A || q.type == TYPE_AAAA || any))
         }
     }
 
@@ -197,7 +205,7 @@ object MdnsPacket {
             u32(ttl * r.ttlScale); u16(rdata.size); out.write(rdata)
         }
         u16(id); u16(0x8400)                    // response, authoritative
-        u16(echo.size); u16(4); u16(0); u16(1)  // qd, an, ns, ar
+        u16(echo.size); u16(4); u16(0); u16(1 + r.ipv6.size)  // qd, an, ns, ar
         for (q in echo) { out.write(encodeName(q.name)); u16(q.type); u16(CLASS_IN) }
         rr(r.typeName, TYPE_PTR, false, 4500, encodeName(r.instanceName))
         rr(r.metaName, TYPE_PTR, false, 4500, encodeName(r.typeName))
@@ -208,6 +216,7 @@ object MdnsPacket {
         rr(r.instanceName, TYPE_SRV, true, 120, srv)
         rr(r.instanceName, TYPE_TXT, true, 4500, encodeTxt(r.txt))
         rr(r.hostName, TYPE_A, true, 120, InetAddress.getByName(r.ipv4).address)
+        for (a in r.ipv6) rr(r.hostName, TYPE_AAAA, true, 120, InetAddress.getByName(a).address)
         return out.toByteArray()
     }
 
