@@ -32,6 +32,14 @@ class RtspHandler(
     private val TAG = "RtspHandler"
 
     private var session: RtspSessionState? = null
+
+    /**
+     * X25519 shared secret from THIS connection's pair-verify. hapPairing is shared by all
+     * connections, and AirPlay video mode opens extra connections that pair-verify again,
+     * so hapPairing.lastSharedSecret can belong to another connection by the time a
+     * mirroring SETUP (e.g. the stream re-SETUP after a video) arrives.
+     */
+    private var connSharedSecret: ByteArray? = null
     private val fairPlay = FairPlay()
 
     // ── Main dispatcher ────────────────────────────────────────────────────────
@@ -170,7 +178,15 @@ class RtspHandler(
                 // Content-Type is the authoritative discriminator — never guess from body bytes,
                 // because the random X25519 key can produce 0x06 at offset 4 which looks like TLV8 STATE.
                 val isRaw = req.contentType == "application/octet-stream"
-                val responseBytes = hapPairing.handlePairVerify(req.bodyBytes, isRaw = isRaw)
+                // Keep the secret only if THIS call computed it (lastSharedSecret is replaced
+                // with a new array on the step that runs X25519).
+                val responseBytes = synchronized(hapPairing) {
+                    val before = hapPairing.lastSharedSecret
+                    hapPairing.handlePairVerify(req.bodyBytes, isRaw = isRaw).also {
+                        val after = hapPairing.lastSharedSecret
+                        if (after != null && after !== before) connSharedSecret = after.copyOf()
+                    }
+                }
                 val ct = if (isRaw) "application/octet-stream" else "application/pairing+tlv8"
                 AirPlayDebugLog.log(TAG, "pair-verify isRaw=$isRaw reqLen=${req.bodyBytes.size} respLen=${responseBytes.size}")
                 RtspResponse.okBinary(req.protocol, req.cseq, responseBytes,
@@ -339,7 +355,7 @@ class RtspHandler(
                     ekey               = ekey ?: current.ekey,
                     eiv                = eiv ?: current.eiv,
                     decryptedAesKey    = decKey ?: current.decryptedAesKey,
-                    sharedSecret       = hapPairing.lastSharedSecret ?: current.sharedSecret,
+                    sharedSecret       = connSharedSecret ?: hapPairing.lastSharedSecret ?: current.sharedSecret,
                     clientTimingPort   = if (timingPort > 0) timingPort else current.clientTimingPort,
                     clientName         = clientName
                 )
@@ -408,7 +424,7 @@ class RtspHandler(
                     ekey                 = ekey ?: current.ekey,
                     eiv                  = eiv ?: current.eiv,
                     decryptedAesKey      = decKey ?: current.decryptedAesKey,
-                    sharedSecret         = hapPairing.lastSharedSecret ?: current.sharedSecret,
+                    sharedSecret         = connSharedSecret ?: hapPairing.lastSharedSecret ?: current.sharedSecret,
                     clientTimingPort     = if (timingPort > 0) timingPort else current.clientTimingPort,
                     audioCompressionType = audioCt,
                     audioActive          = hasAudioStream,
