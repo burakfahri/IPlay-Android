@@ -26,6 +26,7 @@ class WebPlayerActivity : Activity() {
     private lateinit var web: WebView
     private var fullscreenView: View? = null
     private lateinit var root: FrameLayout
+    private val tvModeJs by lazy { assets.open("tvmode.js").bufferedReader().use { it.readText() } }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,7 +51,11 @@ class WebPlayerActivity : Activity() {
             loadWithOverviewMode = true
             useWideViewPort = true
         }
-        web.webViewClient = WebViewClient()
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                if (url.startsWith("http")) view.evaluateJavascript(tvModeJs, null)
+            }
+        }
         web.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 val wanted = request.resources.filter { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }
@@ -136,13 +141,35 @@ class WebPlayerActivity : Activity() {
         web.loadDataWithBaseURL("$origin/", script.toString(), "text/html", "utf-8", null)
     }
 
+    /**
+     * Remote: OK / play-pause toggles playback, left/right seek 10 s, Menu switches
+     * between TV mode (video only) and the full page, Back closes.
+     */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
-            if (fullscreenView != null) { web.webChromeClient?.onHideCustomView(); return true }
-            finish(); return true
+        val action = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "play"
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> "back10"
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "fwd10"
+            KeyEvent.KEYCODE_MENU -> "toggle"
+            KeyEvent.KEYCODE_BACK -> "back"
+            else -> null
+        } ?: return super.dispatchKeyEvent(event)
+        if (event.action != KeyEvent.ACTION_DOWN) return true
+        when {
+            action == "back" && fullscreenView != null -> web.webChromeClient?.onHideCustomView()
+            action == "back" -> finish()
+            // Outside TV mode the page gets the D-pad, so its own focus navigation works.
+            action != "toggle" && !tvModeOn -> return super.dispatchKeyEvent(event)
+            else -> {
+                if (action == "toggle") tvModeOn = !tvModeOn
+                web.evaluateJavascript("window.__ftv && window.__ftv.key('$action')", null)
+            }
         }
-        return super.dispatchKeyEvent(event)
+        return true
     }
+
+    private var tvModeOn = true
 
     override fun onDestroy() {
         web.destroy()
