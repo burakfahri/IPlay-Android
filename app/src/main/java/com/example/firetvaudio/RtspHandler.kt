@@ -55,6 +55,16 @@ class RtspHandler(
     // ── HTTP handlers ──────────────────────────────────────────────────────────
 
     private fun handleGet(req: RtspRequest): RtspResponse = when {
+        // AirPlay video channel (HTTP/1.1): same reply as UxPlay http_handler_server_info —
+        // an XML plist with the legacy 12-bit features 0x27F, not the full /info dict.
+        req.uri == "/server-info" && !req.isRtsp -> {
+            AirPlayDebugLog.log(TAG, "GET /server-info (video) ua=${req.headers["user-agent"] ?: ""}")
+            RtspResponse.ok(
+                req.protocol, req.cseq,
+                mapOf("Content-Type" to "text/x-apple-plist+xml"),
+                HlsPlaylists.buildServerInfoXml(hapPairing.deviceId, Constants.AIRPLAY_MODEL, Constants.AIRPLAY_SRCVERS)
+            )
+        }
         req.uri == "/info" || req.uri == "/server-info" -> {
             onStatusChange("Reading device info…", req.clientIp.ifBlank { null })
             // Use hapPairing.deviceId — must be identical to the mDNS TXT deviceid and
@@ -200,6 +210,13 @@ class RtspHandler(
             }
             req.uri.startsWith("/stop") -> {
                 AirPlayVideo.stop("POST /stop")
+                RtspResponse.ok(req.protocol, req.cseq)
+            }
+            // FairPlay over the AirPlay video channel (HTTP/1.1) is not served: UxPlay leaves it
+            // unhandled (empty 200). Answering it with a real handshake makes the sender go on
+            // to /fp-setup2, fail with 421 and show "Something went wrong".
+            req.uri.startsWith("/fp-setup") && !req.isRtsp -> {
+                AirPlayDebugLog.log(TAG, "fp-setup over HTTP (${req.bodyBytes.size}B) → empty 200 (video channel)")
                 RtspResponse.ok(req.protocol, req.cseq)
             }
             req.uri.startsWith("/fp-setup") -> {

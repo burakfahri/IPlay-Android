@@ -16,7 +16,7 @@ object Constants {
     // (YouTube, Safari, Chrome…) off to the AirPlay video protocol (/fp-setup2 → 421,
     // /reverse, /play, FCUP), handled by AirPlayVideo + ExoVideoPlayer. Clearing them
     // (0x5A7FFFE6) falls back to playing video inside the mirror.
-    const val AIRPLAY_FEATURES = "0x5A7FFFF7,0x41E"
+    const val AIRPLAY_FEATURES = "0x5A7FFEF7,0x400"
     const val AIRPLAY_MODEL    = "AppleTV6,2"
     const val AIRPLAY_SRCVERS  = "366.0"
     const val AIRPLAY_FLAGS    = "0x4"   // 0x4 = device is paired / visible

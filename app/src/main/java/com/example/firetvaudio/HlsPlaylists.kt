@@ -56,6 +56,22 @@ object HlsPlaylists {
         return head.toByteArray(Charsets.US_ASCII) + body
     }
 
+    /**
+     * `GET /server-info` on the video channel, as UxPlay sends it: features 0x27F
+     * (video, photo, FairPlay video, volume, HLS, slideshow, bit 6, audio).
+     */
+    fun buildServerInfoXml(deviceId: String, model: String, srcvers: String): String =
+        PLIST_HEADER + "<dict>\n" +
+        "\t<key>features</key>\n\t<integer>${0x27F}</integer>\n" +
+        "\t<key>macAddress</key>\n\t<string>${xmlEscape(deviceId)}</string>\n" +
+        "\t<key>model</key>\n\t<string>${xmlEscape(model)}</string>\n" +
+        "\t<key>osBuildVersion</key>\n\t<string>12B435</string>\n" +
+        "\t<key>protovers</key>\n\t<string>1.0</string>\n" +
+        "\t<key>srcvers</key>\n\t<string>${xmlEscape(srcvers)}</string>\n" +
+        "\t<key>vv</key>\n\t<integer>2</integer>\n" +
+        "\t<key>deviceid</key>\n\t<string>${xmlEscape(deviceId)}</string>\n" +
+        "</dict>\n</plist>\n"
+
     fun buildErrorCodePlistXml(code: Int = 0): String =
         PLIST_HEADER + "<dict>\n\t<key>errorCode</key>\n\t<integer>$code</integer>\n</dict>\n</plist>\n"
 
