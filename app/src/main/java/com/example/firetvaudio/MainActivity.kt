@@ -103,6 +103,10 @@ class MainActivity : ComponentActivity() {
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 setBackgroundColor(android.graphics.Color.BLACK)
                                 setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                // The mirror SurfaceView stays mounted underneath and keeps its
+                                // last frame; sibling SurfaceViews have no defined Z order, so
+                                // put the player's surface in the media-overlay layer above it.
+                                (videoSurfaceView as? SurfaceView)?.setZOrderMediaOverlay(true)
                                 AirPlayService.videoPlayer?.attachView(this)
                             }
                         },
