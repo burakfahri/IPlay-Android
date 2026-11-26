@@ -43,6 +43,14 @@
             </intent-filter>
         </activity>
 
+        <!-- Full-screen WebView for DRM web streams sent from the browser extension -->
+        <activity
+            android:name=".WebPlayerActivity"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
         <!-- Foreground service keeps receiver alive when user navigates away -->
         <service
             android:name=".AirPlayService"

@@ -66,6 +66,7 @@ class AirPlayService : Service() {
         )
         createNotificationChannel()
         setupVideoMode()
+        setupWebOpen()
         Log.d(TAG, "Service created")
     }
 
@@ -81,6 +82,21 @@ class AirPlayService : Service() {
             Log.d(TAG, "BouncyCastle provider installed")
         } catch (e: Exception) {
             Log.w(TAG, "BouncyCastle install warning: ${e.message}")
+        }
+    }
+
+    /** Pair code for the browser extension (persisted) and the launcher for WebPlayerActivity. */
+    private fun setupWebOpen() {
+        val prefs = getSharedPreferences("web_open", MODE_PRIVATE)
+        WebOpen.pairCode = prefs.getString("pair_code", null)
+            ?: WebOpen.newPairCode().also { prefs.edit().putString("pair_code", it).apply() }
+        WebOpen.launcher = {
+            try {
+                startActivity(Intent(this, WebPlayerActivity::class.java).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not open WebPlayerActivity: ${e.message}")
+            }
         }
     }
 
@@ -136,6 +152,7 @@ class AirPlayService : Service() {
         AirPlayVideo.stop("service destroyed")
         AirPlayVideo.player = null
         AirPlayVideo.onActiveChanged = null
+        WebOpen.launcher = null
         super.onDestroy()
     }
 

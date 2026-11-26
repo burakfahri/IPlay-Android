@@ -412,6 +412,7 @@ fun AirPlayReceiverUI(
                             )
 
                             InfoRow("Alıcı Adı", deviceName, Color(0xFF94A3B8))
+                            InfoRow("Web Kodu", WebOpen.pairCode.ifEmpty { "—" }, Color(0xFF94A3B8))
                             InfoRow("Protokol", "AirPlay 2 • H.264", Color(0xFF94A3B8))
                             InfoRow(
                                 "Kontrol / Video",

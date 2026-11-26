@@ -162,6 +162,13 @@ class RtspHandler(
      */
     private fun handlePost(req: RtspRequest): RtspResponse {
         return when {
+            req.uri == "/web/open" && !req.isRtsp -> {
+                val status = WebOpen.handle(req.headers["x-pair-code"], req.bodyBytes)
+                AirPlayDebugLog.log(TAG, "web/open from ${req.clientIp} → $status (${req.bodyBytes.size}B)")
+                if (status == 200) RtspResponse.ok(req.protocol, req.cseq)
+                else RtspResponse.error(req.protocol, req.cseq, status,
+                    when (status) { 403 -> "Forbidden"; 400 -> "Bad Request"; else -> "Service Unavailable" })
+            }
             req.uri.startsWith("/pair-setup") -> {
                 onStatusChange("Pairing (setup)…", req.clientIp.ifBlank { null })
                 val responseBytes = hapPairing.handlePairSetup(req.bodyBytes)
