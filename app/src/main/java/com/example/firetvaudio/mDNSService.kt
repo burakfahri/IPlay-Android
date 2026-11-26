@@ -25,6 +25,20 @@ class mDNSService(private val context: Context) {
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
 
+    // Fire OS mdnsd stops answering for our record a few minutes after registration
+    // (seen ~8 min: browse empty, Android.local unresolvable, mdnsd still running);
+    // only a fresh registration brings it back. So we re-register periodically.
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var serviceInfo: NsdServiceInfo? = null
+    @Volatile private var advertising = false
+    private val refresh = object : Runnable {
+        override fun run() {
+            if (!advertising) return
+            reregister()
+            main.postDelayed(this, REFRESH_MS)
+        }
+    }
+
     // ── Public API ───────────────────────────────────────────────────────────
 
     fun startAdvertising(
@@ -79,14 +93,30 @@ class mDNSService(private val context: Context) {
             if (pkHex.isNotEmpty()) setAttribute("pk", pkHex)
         }
 
-        registrationListener = object : NsdManager.RegistrationListener {
+        this.serviceInfo = serviceInfo
+        this.onRegistered = onRegistered
+        this.onFailed = onFailed
+        advertising = true
+        register(first = true)
+        main.removeCallbacks(refresh)
+        main.postDelayed(refresh, REFRESH_MS)
+    }
+
+    private var onRegistered: (String) -> Unit = {}
+    private var onFailed: (Int) -> Unit = {}
+
+    private fun register(first: Boolean) {
+        val info = serviceInfo ?: return
+        val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
                 Log.d(TAG, "Service registered as: ${info.serviceName}")
-                onRegistered(info.serviceName)
+                AirPlayDebugLog.log(TAG, "mDNS registered as ${info.serviceName}${if (first) "" else " (refresh)"}")
+                if (first) onRegistered(info.serviceName)
             }
             override fun onRegistrationFailed(info: NsdServiceInfo?, errorCode: Int) {
                 Log.e(TAG, "Registration failed: $errorCode")
-                onFailed(errorCode)
+                AirPlayDebugLog.log(TAG, "mDNS registration failed: $errorCode")
+                if (first) onFailed(errorCode)
             }
             override fun onServiceUnregistered(info: NsdServiceInfo) {
                 Log.d(TAG, "Service unregistered: ${info.serviceName}")
@@ -96,19 +126,31 @@ class mDNSService(private val context: Context) {
             }
         }
 
+        registrationListener = listener
         try {
-            nsdManager.registerService(
-                serviceInfo,
-                NsdManager.PROTOCOL_DNS_SD,
-                registrationListener!!
-            )
+            nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (e: Exception) {
             Log.e(TAG, "Exception registering service: ${e.message}")
-            onFailed(-1)
+            AirPlayDebugLog.log(TAG, "mDNS register exception: ${e.message}")
+            if (first) onFailed(-1)
         }
     }
 
+    /** Drops the current registration and registers the same record again. */
+    private fun reregister() {
+        registrationListener?.let {
+            try { nsdManager.unregisterService(it) } catch (e: Exception) {
+                AirPlayDebugLog.log(TAG, "mDNS unregister exception: ${e.message}")
+            }
+        }
+        registrationListener = null
+        // Give mdnsd a moment to send the goodbye before announcing again.
+        main.postDelayed({ if (advertising) register(first = false) }, 1000)
+    }
+
     fun stopAdvertising() {
+        advertising = false
+        main.removeCallbacks(refresh)
         registrationListener?.let {
             try {
                 nsdManager.unregisterService(it)
@@ -127,6 +169,8 @@ class mDNSService(private val context: Context) {
             Log.w(TAG, "MulticastLock release warning: ${e.message}")
         }
     }
+
+    private companion object { const val REFRESH_MS = 3 * 60 * 1000L }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
