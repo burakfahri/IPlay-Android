@@ -1,0 +1,438 @@
+package com.example.firetvaudio
+
+import android.os.Build
+import android.util.Log
+import java.util.concurrent.ThreadLocalRandom
+
+/**
+ * Handles all RTSP and HTTP requests for the AirPlay control channel.
+ *
+ * AirPlay 2 connection sequence (macOS / iOS 14+):
+ *   1. GET    /info           → plist with device capabilities + pk
+ *   2. OPTIONS /             → Public header listing methods
+ *   3. POST   /pair-setup    → HAP SRP-6a exchange  (M1–M6, 3 round-trips)
+ *   4. POST   /pair-verify   → HAP X25519+Ed25519    (M1–M4, 2 round-trips)
+ *   5. ANNOUNCE rtsp://…     → SDP with AES key/IV, video dimensions
+ *   6. SETUP   rtsp://…      → transport negotiation (RTP ports)
+ *   7. RECORD  rtsp://…      → start streaming
+ *   8. (video data via UDP RTP — handled by RtpReceiver)
+ *   9. TEARDOWN              → end session
+ *
+ * One [RtspHandler] per client connection (session isolation).
+ * All request/response logic lives here for easy unit testing.
+ */
+class RtspHandler(
+    private val hapPairing:    HapPairing,
+    private val onStatusChange: (status: String, clientIp: String?) -> Unit = { _, _ -> },
+    private val onSessionReady: (RtspSessionState) -> Unit = {},
+    private val onSessionEnded: (RtspSessionState) -> Unit = {},
+    private val onSessionUpdated: (RtspSessionState) -> Unit = {},
+    private val onVolumeChange: (Float) -> Unit = {}
+) {
+    private val TAG = "RtspHandler"
+
+    private var session: RtspSessionState? = null
+    private val fairPlay = FairPlay()
+
+    // ── Main dispatcher ────────────────────────────────────────────────────────
+
+    fun handle(request: RtspRequest): RtspResponse = when (request.method.uppercase()) {
+        "GET"           -> handleGet(request)
+        "OPTIONS"       -> handleOptions(request)
+        "POST"          -> handlePost(request)
+        "ANNOUNCE"      -> handleAnnounce(request)
+        "SETUP"         -> handleSetup(request)
+        "RECORD"        -> handleRecord(request)
+        "TEARDOWN"      -> handleTeardown(request)
+        "FLUSH",
+        "PAUSE"         -> handleFlushPause(request)
+        "GET_PARAMETER" -> handleGetParameter(request)
+        "SET_PARAMETER" -> handleSetParameter(request)
+        else            -> RtspResponse.error(request.protocol, request.cseq, 501, "Not Implemented")
+    }
+
+    // ── HTTP handlers ──────────────────────────────────────────────────────────
+
+    private fun handleGet(req: RtspRequest): RtspResponse = when {
+        req.uri == "/info" || req.uri == "/server-info" -> {
+            onStatusChange("Reading device info…", req.clientIp.ifBlank { null })
+            // Use hapPairing.deviceId — must be identical to the mDNS TXT deviceid and
+            // to the value signed in pair-verify.  Do NOT re-derive from Build.FINGERPRINT.
+            val model   = Build.MODEL?.takeIf { it.isNotEmpty() } ?: "FireTV"
+            val devName = AirPlayUtils.buildServiceName(model)
+            val xmlPlist = AirPlayUtils.buildInfoPlist(hapPairing.deviceId, devName, pkHex = hapPairing.publicKeyHex)
+            val isBinaryClient = req.bodyBytes.isNotEmpty() ||
+                req.contentType.contains("binary-plist") ||
+                req.headers["user-agent"]?.contains("AirPlay", ignoreCase = true) == true
+            AirPlayDebugLog.log(TAG, "GET ${req.uri} ua=${req.headers["user-agent"] ?: ""} binary=$isBinaryClient")
+            if (isBinaryClient) {
+                RtspResponse(
+                    req.protocol, 200, "OK",
+                    mapOf(
+                        "CSeq" to req.cseq.toString(),
+                        "Content-Type" to "application/x-apple-binary-plist"
+                    ),
+                    body = xmlPlist,
+                    bodyBytes = BinaryPlist.buildInfoResponse(hapPairing.deviceId, devName, pkHex = hapPairing.publicKeyHex)
+                )
+            } else {
+                RtspResponse.ok(
+                    req.protocol, req.cseq,
+                    mapOf("Content-Type" to "text/x-apple-plist+xml"),
+                    xmlPlist
+                )
+            }
+        }
+        req.uri == "/debug-log" -> {
+            RtspResponse.ok(
+                req.protocol, req.cseq,
+                mapOf("Content-Type" to "text/plain; charset=utf-8"),
+                AirPlayDebugLog.dump()
+            )
+        }
+        req.uri == "/stream.xml" -> {
+            val streamXml = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>height</key>
+    <integer>1080</integer>
+    <key>overscan</key>
+    <false/>
+    <key>refreshRate</key>
+    <integer>60</integer>
+    <key>width</key>
+    <integer>1920</integer>
+</dict>
+</plist>"""
+            RtspResponse.ok(
+                req.protocol, req.cseq,
+                mapOf("Content-Type" to "text/x-apple-plist+xml"),
+                streamXml
+            )
+        }
+        else -> RtspResponse.error(req.protocol, req.cseq, 404, "Not Found")
+    }
+
+    private fun handleOptions(req: RtspRequest): RtspResponse = RtspResponse.ok(
+        req.protocol, req.cseq,
+        mapOf("Public" to SUPPORTED_METHODS)
+    )
+
+    /**
+     * POST dispatch:
+     *   /pair-setup  → HAP pair-setup (SRP-6a)
+     *   /pair-verify → HAP pair-verify (X25519 + Ed25519)
+     *   /fp-setup    → legacy FairPlay stub (200 OK, empty)
+     *   anything else→ 200 OK stub
+     */
+    private fun handlePost(req: RtspRequest): RtspResponse {
+        return when {
+            req.uri.startsWith("/pair-setup") -> {
+                onStatusChange("Pairing (setup)…", req.clientIp.ifBlank { null })
+                val responseBytes = hapPairing.handlePairSetup(req.bodyBytes)
+                // Transient pairing (32-byte raw key) → application/octet-stream
+                // Standard HAP SRP TLV8 → application/pairing+tlv8 (default in okBinary)
+                val ct = if (req.bodyBytes.size == 32 && req.contentType == "application/octet-stream")
+                    "application/octet-stream" else "application/pairing+tlv8"
+                RtspResponse.okBinary(req.protocol, req.cseq, responseBytes,
+                    extraHeaders = mapOf("Content-Type" to ct))
+            }
+            req.uri.startsWith("/pair-verify") -> {
+                onStatusChange("Pairing (verify)…", req.clientIp.ifBlank { null })
+                // Content-Type is the authoritative discriminator — never guess from body bytes,
+                // because the random X25519 key can produce 0x06 at offset 4 which looks like TLV8 STATE.
+                val isRaw = req.contentType == "application/octet-stream"
+                val responseBytes = hapPairing.handlePairVerify(req.bodyBytes, isRaw = isRaw)
+                val ct = if (isRaw) "application/octet-stream" else "application/pairing+tlv8"
+                AirPlayDebugLog.log(TAG, "pair-verify isRaw=$isRaw reqLen=${req.bodyBytes.size} respLen=${responseBytes.size}")
+                RtspResponse.okBinary(req.protocol, req.cseq, responseBytes,
+                    extraHeaders = mapOf("Content-Type" to ct))
+            }
+            req.uri.startsWith("/fp-setup") -> {
+                val fpResp = when (req.bodyBytes.size) {
+                    16  -> fairPlay.setup(req.bodyBytes)
+                    164 -> fairPlay.handshake(req.bodyBytes)
+                    else -> null
+                }
+                if (fpResp != null) {
+                    Log.i(TAG, "fp-setup round ${req.bodyBytes.size}B → ${fpResp.size}B")
+                    AirPlayDebugLog.log(TAG, "fp-setup round ${req.bodyBytes.size}B → ${fpResp.size}B")
+                    RtspResponse.okBinary(req.protocol, req.cseq, fpResp,
+                        extraHeaders = mapOf("Content-Type" to "application/octet-stream"))
+                } else {
+                    Log.w(TAG, "fp-setup unknown body size ${req.bodyBytes.size}")
+                    RtspResponse.ok(req.protocol, req.cseq)
+                }
+            }
+            else -> {
+                Log.d(TAG, "POST ${req.uri} — 200 stub")
+                RtspResponse.ok(req.protocol, req.cseq)
+            }
+        }
+    }
+
+    // ── RTSP handlers ──────────────────────────────────────────────────────────
+
+    private fun handleAnnounce(req: RtspRequest): RtspResponse {
+        val sdp     = SdpParser.parse(req.body)
+        val encNote = if (sdp.hasEncryption) " (AES-128 encrypted)" else " (unencrypted)"
+
+        session = RtspSessionState(
+            phase    = RtspSessionState.Phase.ANNOUNCED,
+            sdpInfo  = sdp,
+            clientIp = req.clientIp
+        )
+        onStatusChange(
+            "Session announced — ${sdp.videoWidth}×${sdp.videoHeight}$encNote",
+            req.clientIp.ifBlank { null }
+        )
+        return RtspResponse.ok(req.protocol, req.cseq)
+    }
+
+    private fun handleSetup(req: RtspRequest): RtspResponse {
+        // AirPlay 2 SETUP: binary plist body, respond with binary plist
+        if (req.contentType.contains("apple-binary-plist") || req.bodyBytes.isNotEmpty()) {
+            val current = session ?: RtspSessionState(clientIp = req.clientIp)
+            val plist = BinaryPlist.parse(req.bodyBytes)
+            val ekey = plist["ekey"] as? ByteArray
+            val eiv = plist["eiv"] as? ByteArray
+            val timingPort = (plist["timingPort"] as? Number)?.toInt() ?: 0
+            val streams = plist["streams"] as? List<*>
+            val decKey = ekey?.let { fairPlay.decrypt(it) }
+            val setupLog = "SETUP keys=${plist.keys} ekey=${ekey?.size ?: 0}B eiv=${eiv?.size ?: 0}B decKey=${decKey != null} timingPort=$timingPort streams=$streams"
+            Log.i(TAG, setupLog)
+            AirPlayDebugLog.log(TAG, setupLog)
+
+            var scid = if (current.streamConnectionID != 0L) {
+                current.streamConnectionID
+            } else {
+                (ThreadLocalRandom.current().nextLong() and Long.MAX_VALUE).let { if (it == 0L) 1L else it }
+            }
+            if (streams == null) {
+                session = current.copy(
+                    phase              = RtspSessionState.Phase.SETUP_DONE,
+                    streamConnectionID = scid,
+                    ekey               = ekey ?: current.ekey,
+                    eiv                = eiv ?: current.eiv,
+                    decryptedAesKey    = decKey ?: current.decryptedAesKey,
+                    sharedSecret       = hapPairing.lastSharedSecret ?: current.sharedSecret,
+                    clientTimingPort   = if (timingPort > 0) timingPort else current.clientTimingPort
+                )
+                onSessionUpdated(session!!)
+                onStatusChange("AirPlay 2 SETUP — sending stream config", req.clientIp.ifBlank { null })
+                val plistBody = BinaryPlist.buildPhase1SetupResponse(
+                    eventPort  = Constants.EVENT_PORT,
+                    timingPort = Constants.TIMING_PORT
+                )
+                Log.i(TAG, "SETUP phase-1 (event=${Constants.EVENT_PORT}, timing=${Constants.TIMING_PORT}) → ${plistBody.size}B")
+                AirPlayDebugLog.log(TAG, "SETUP phase-1 → ${plistBody.size}B")
+                return RtspResponse.okBinary(
+                    req.protocol, req.cseq, plistBody,
+                    extraHeaders = mapOf(
+                        "Content-Type" to "application/x-apple-binary-plist",
+                        "Session"      to "${session!!.sessionId};timeout=60"
+                    )
+                )
+            } else {
+                val responseStreams = mutableListOf<Map<String, Number>>()
+                var audioCt = current.audioCompressionType
+                var hasAudioStream = current.audioActive
+                for (item in streams) {
+                    val s = item as? Map<*, *> ?: continue
+                    val type = (s["type"] as? Number)?.toInt() ?: 110
+                    when (type) {
+                        110 -> {
+                            val clientScid = (s["streamConnectionID"] as? Number)?.toLong() ?: 0L
+                            if (clientScid != 0L) {
+                                scid = clientScid
+                            }
+                            responseStreams.add(mapOf(
+                                "type"               to 110,
+                                "dataPort"           to Constants.VIDEO_PORT,
+                                "streamConnectionID" to scid
+                            ))
+                        }
+                        96 -> {
+                            audioCt = (s["ct"] as? Number)?.toInt() ?: 8
+                            hasAudioStream = true
+                            responseStreams.add(mapOf(
+                                "type"        to 96,
+                                "dataPort"    to Constants.AUDIO_PORT,
+                                "controlPort" to Constants.CONTROL_PORT
+                            ))
+                        }
+                        else -> {
+                            responseStreams.add(mapOf(
+                                "type"     to type,
+                                "dataPort" to Constants.AUDIO_PORT
+                            ))
+                        }
+                    }
+                }
+                if (responseStreams.isEmpty()) {
+                    responseStreams.add(mapOf(
+                        "type"     to 110,
+                        "dataPort" to Constants.VIDEO_PORT
+                    ))
+                }
+
+                val alreadyRecording = current.phase == RtspSessionState.Phase.RECORDING
+                session = current.copy(
+                    phase                = if (alreadyRecording) RtspSessionState.Phase.RECORDING else RtspSessionState.Phase.SETUP_DONE,
+                    streamConnectionID   = scid,
+                    ekey                 = ekey ?: current.ekey,
+                    eiv                  = eiv ?: current.eiv,
+                    decryptedAesKey      = decKey ?: current.decryptedAesKey,
+                    sharedSecret         = hapPairing.lastSharedSecret ?: current.sharedSecret,
+                    clientTimingPort     = if (timingPort > 0) timingPort else current.clientTimingPort,
+                    audioCompressionType = audioCt,
+                    audioActive          = hasAudioStream
+                )
+                onSessionUpdated(session!!)
+                if (!alreadyRecording) {
+                    onStatusChange("Transport negotiated — AirPlay 2 SETUP phase-2", req.clientIp.ifBlank { null })
+                }
+                val plistBody = BinaryPlist.buildPhase2SetupResponse(streams = responseStreams)
+                Log.i(TAG, "SETUP phase-2 (scid=$scid, streams=$responseStreams) → ${plistBody.size}B")
+                return RtspResponse.okBinary(
+                    req.protocol, req.cseq, plistBody,
+                    extraHeaders = mapOf(
+                        "Content-Type" to "application/x-apple-binary-plist",
+                        "Session"      to "${session!!.sessionId};timeout=60"
+                    )
+                )
+            }
+        }
+
+        // Legacy RTSP SETUP (Transport header)
+        val transport          = req.headers["transport"] ?: ""
+        val (vPort, aPort)     = parseClientPorts(transport)
+        val current            = session ?: RtspSessionState(clientIp = req.clientIp)
+        session = current.copy(
+            phase           = RtspSessionState.Phase.SETUP_DONE,
+            clientVideoPort = vPort,
+            clientAudioPort = aPort
+        )
+        onStatusChange("Transport negotiated — client video port $vPort", req.clientIp.ifBlank { null })
+        val responseTransport =
+            "RTP/AVP/UDP;unicast;" +
+            "client_port=$vPort-${vPort + 1};" +
+            "server_port=${Constants.VIDEO_PORT}-${Constants.VIDEO_PORT + 1}"
+
+        return RtspResponse.ok(
+            req.protocol, req.cseq,
+            mapOf(
+                "Session"   to "${session!!.sessionId};timeout=60",
+                "Transport" to responseTransport
+            )
+        )
+    }
+
+    private fun handleRecord(req: RtspRequest): RtspResponse {
+        val current = session ?: RtspSessionState(clientIp = req.clientIp)
+        session     = current.copy(phase = RtspSessionState.Phase.RECORDING)
+        onStatusChange("▶ Streaming started", req.clientIp.ifBlank { null })
+        onSessionReady(session!!)
+        return RtspResponse.ok(
+            req.protocol, req.cseq,
+            mapOf(
+                "Session" to session!!.sessionId,
+                "Range"   to "npt=0.000-"
+            )
+        )
+    }
+
+    private fun handleTeardown(req: RtspRequest): RtspResponse {
+        var parsed: Any? = null
+        if (req.bodyBytes.isNotEmpty()) {
+            parsed = BinaryPlist.parse(req.bodyBytes)
+            AirPlayDebugLog.log(TAG, "TEARDOWN body=$parsed")
+        }
+        val tornStreams = (parsed as? Map<*, *>)?.get("streams") as? List<*>
+        val isAudioOnlyTeardown = tornStreams != null &&
+            tornStreams.isNotEmpty() &&
+            tornStreams.all { item ->
+                val type = ((item as? Map<*, *>)?.get("type") as? Number)?.toInt()
+                type == 96
+            }
+        if (isAudioOnlyTeardown && session != null) {
+            session = session!!.copy(audioActive = false)
+            onSessionUpdated(session!!)
+            AirPlayDebugLog.log(TAG, "Audio-only TEARDOWN (type=96); keeping video session active")
+            return RtspResponse.ok(
+                req.protocol, req.cseq,
+                mapOf("Session" to session!!.sessionId)
+            )
+        }
+        session?.let { s ->
+            onStatusChange("Session ended", req.clientIp.ifBlank { null })
+            onSessionEnded(s.copy(phase = RtspSessionState.Phase.TORN_DOWN))
+        }
+        session = null
+        return RtspResponse.ok(req.protocol, req.cseq)
+    }
+
+    private fun handleFlushPause(req: RtspRequest): RtspResponse = RtspResponse.ok(
+        req.protocol, req.cseq,
+        session?.let { mapOf("Session" to it.sessionId) } ?: emptyMap()
+    )
+
+    private fun handleGetParameter(req: RtspRequest): RtspResponse {
+        val sessionHeaders = session?.let { mapOf("Session" to it.sessionId) } ?: emptyMap()
+        val param = req.body.trim()
+        return when (param) {
+            "volume" -> RtspResponse.ok(
+                req.protocol, req.cseq,
+                sessionHeaders + mapOf("Content-Type" to "text/parameters"),
+                "volume: 0.000000\r\n"
+            )
+            else -> RtspResponse.ok(req.protocol, req.cseq, sessionHeaders)
+        }
+    }
+
+    private fun handleSetParameter(req: RtspRequest): RtspResponse {
+        val body = req.body
+        val volMatch = Regex("volume:\\s*(-?\\d+(?:\\.\\d+)?)").find(body)
+        if (volMatch != null) {
+            volMatch.groupValues[1].toFloatOrNull()?.let { db ->
+                onVolumeChange(db)
+            }
+        }
+        return RtspResponse.ok(
+            req.protocol, req.cseq,
+            session?.let { mapOf("Session" to it.sessionId) } ?: emptyMap()
+        )
+    }
+
+    // ── Helpers ────────────────────────────────────────────────────────────────
+
+    /** Returns true if a binary plist body contains the given short ASCII key (< 15 chars). */
+    private fun bplistHasKey(data: ByteArray, key: String): Boolean {
+        val keyBytes = key.toByteArray(Charsets.US_ASCII)
+        if (keyBytes.size >= 0x0F || data.isEmpty()) return false
+        val marker = (0x50 or keyBytes.size).toByte()
+        val needle = byteArrayOf(marker) + keyBytes
+        outer@ for (i in 0..data.size - needle.size) {
+            for (j in needle.indices) { if (data[i + j] != needle[j]) continue@outer }
+            return true
+        }
+        return false
+    }
+
+    private fun parseClientPorts(transport: String): Pair<Int, Int> {
+        val match = Regex("client_port=(\\d+)(?:-(\\d+))?").find(transport)
+        val videoPort = match?.groupValues?.get(1)?.toIntOrNull() ?: Constants.VIDEO_PORT
+        val audioPort = match?.groupValues?.get(2)?.toIntOrNull() ?: (videoPort + 2)
+        return videoPort to audioPort
+    }
+
+    fun currentSession(): RtspSessionState? = session
+
+    companion object {
+        const val SUPPORTED_METHODS =
+            "ANNOUNCE, SETUP, RECORD, PAUSE, FLUSH, TEARDOWN, " +
+            "OPTIONS, GET_PARAMETER, SET_PARAMETER, POST, GET"
+    }
+}

@@ -1,0 +1,142 @@
+package com.example.firetvaudio
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import java.security.Security
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+/**
+ * Foreground service that keeps the AirPlay receiver alive even when the
+ * user navigates away from MainActivity.
+ *
+ * START_STICKY ensures Android restarts it if the process is killed.
+ * The persistent notification lets the user tap back into the status screen.
+ */
+class AirPlayService : Service() {
+
+    private val TAG = "AirPlayService"
+
+    private lateinit var receiver: AirPlayReceiver
+    private val scope = CoroutineScope(Dispatchers.IO)
+    private var job: Job? = null
+
+    // Static fields so MainActivity can pass data into the service
+    companion object {
+        /** Live status callback — set by MainActivity to update the UI. */
+        @Volatile var statusCallback: ((String, String?) -> Unit)? = null
+
+        /**
+         * The Surface created by the SurfaceView in MainActivity.
+         * AirPlayReceiver reads this when RTSP RECORD arrives to start
+         * the Phase 3 video decoder.
+         */
+        @Volatile var videoSurface: android.view.Surface? = null
+
+        /** Optional callback invoked when the Surface is created/recreated. */
+        @Volatile var onSurfaceAvailable: ((android.view.Surface) -> Unit)? = null
+
+        /** Optional callback invoked when the decoded video crop dimensions change. */
+        @Volatile var onVideoSizeChanged: ((width: Int, height: Int) -> Unit)? = null
+    }
+
+    // ── Service lifecycle ─────────────────────────────────────────────────────
+
+    override fun onCreate() {
+        super.onCreate()
+        installBouncyCastle()
+        createNotificationChannel()
+        Log.d(TAG, "Service created")
+    }
+
+    /**
+     * Replace Android's stripped BouncyCastle with the full provider so that
+     * ChaCha20-Poly1305, Ed25519, and X25519 are available on all API levels.
+     * Must be called before any HapPairing crypto operation.
+     */
+    private fun installBouncyCastle() {
+        try {
+            Security.removeProvider("BC")
+            Security.insertProviderAt(BouncyCastleProvider(), 1)
+            Log.d(TAG, "BouncyCastle provider installed")
+        } catch (e: Exception) {
+            Log.w(TAG, "BouncyCastle install warning: ${e.message}")
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Log.d(TAG, "onStartCommand")
+
+        startForeground(Constants.NOTIFICATION_ID, buildNotification("Initializing…"))
+
+        receiver = AirPlayReceiver(this) { status, device ->
+            statusCallback?.invoke(status, device)
+            updateNotification(status)
+        }
+
+        job = scope.launch {
+            receiver.startMdnsAdvertisement()
+            receiver.startControlServer()
+        }
+
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        Log.d(TAG, "onDestroy — stopping receiver")
+        job?.cancel()
+        if (::receiver.isInitialized) receiver.stop()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    // ── Notification ──────────────────────────────────────────────────────────
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                Constants.NOTIFICATION_CHANNEL_ID,
+                "AirPlay Receiver",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Fire TV is active as an AirPlay screen mirror receiver"
+                setShowBadge(false)
+            }
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(status: String): Notification {
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, Constants.NOTIFICATION_CHANNEL_ID)
+            .setContentTitle("AirPlay Receiver")
+            .setContentText(status)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentIntent(pendingIntent)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    private fun updateNotification(status: String) {
+        getSystemService(NotificationManager::class.java)
+            .notify(Constants.NOTIFICATION_ID, buildNotification(status))
+    }
+}
