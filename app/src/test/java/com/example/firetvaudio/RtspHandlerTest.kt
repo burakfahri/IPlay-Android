@@ -249,6 +249,24 @@ class RtspHandlerTest {
     }
 
     @Test
+    fun `stream TEARDOWN ends the stream but keeps session keys for re-SETUP`() {
+        doFullHandshake()
+        val before = handler.currentSession()!!
+        val body = BinaryPlist.buildPhase2SetupResponse(streams = listOf(mapOf("type" to 110)))
+        val r = RtspRequest("TEARDOWN", "rtsp://x/1", "RTSP/1.0",
+            mapOf("content-type" to "application/x-apple-binary-plist"),
+            String(body, Charsets.ISO_8859_1), "127.0.0.1", body)
+        assertEquals(200, handler.handle(r).statusCode)
+        assertEquals("onSessionEnded must fire", 1, endedSessions.size)
+        val after = handler.currentSession()
+        assertNotNull("Keys must survive a stream TEARDOWN", after)
+        assertNotEquals(before.sessionId, after!!.sessionId)
+        assertEquals(RtspSessionState.Phase.IDLE, after.phase)
+        assertEquals(before.clientIp, after.clientIp)
+        assertEquals(0L, after.streamConnectionID)
+    }
+
+    @Test
     fun `TEARDOWN on non-existent session still returns 200`() {
         assertEquals(200, handler.handle(req("TEARDOWN")).statusCode)
     }

@@ -506,11 +506,28 @@ class RtspHandler(
                 mapOf("Session" to session!!.sessionId)
             )
         }
-        session?.let { s ->
+        val ended = session
+        ended?.let { s ->
             onStatusChange("Session ended", req.clientIp.ifBlank { null })
             onSessionEnded(s.copy(phase = RtspSessionState.Phase.TORN_DOWN))
         }
-        session = null
+        // A stream-specific TEARDOWN (e.g. {streams=[{type=110}]} when iOS hands off to
+        // AirPlay video) ends the stream but not the RTSP session: the later re-SETUP
+        // carries no ekey/eiv, so the keys and timing must survive or the new mirror
+        // stream cannot be decrypted. Only a bare TEARDOWN drops everything.
+        session = if (ended != null && !tornStreams.isNullOrEmpty()) {
+            AirPlayDebugLog.log(TAG, "Stream TEARDOWN; keeping session keys for re-SETUP")
+            RtspSessionState(
+                clientIp         = ended.clientIp,
+                ekey             = ended.ekey,
+                eiv              = ended.eiv,
+                decryptedAesKey  = ended.decryptedAesKey,
+                sharedSecret     = ended.sharedSecret,
+                clientTimingPort = ended.clientTimingPort,
+                clientName       = ended.clientName,
+                sdpInfo          = ended.sdpInfo
+            )
+        } else null
         return RtspResponse.ok(req.protocol, req.cseq)
     }
 
