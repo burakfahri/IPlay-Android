@@ -67,6 +67,7 @@ class AirPlayService : Service() {
         createNotificationChannel()
         setupVideoMode()
         setupWebOpen()
+        AirPlayControlServer.onSessionStart = { wakeForSession(it) }
         registerReceiver(screenReceiver, android.content.IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON)
         })
@@ -74,15 +75,47 @@ class AirPlayService : Service() {
     }
 
     /**
-     * The Fire TV sleeps when the TV sends HDMI-CEC <Standby>, and its Wi-Fi goes with it.
-     * Withdraw the mDNS record then, so the iPhone doesn't list a TV it can't reach.
+     * The Fire TV sleeps when the TV sends HDMI-CEC <Standby>, and its Wi-Fi is suspended.
+     * Like an Apple TV, we stay reachable while asleep (CPU + Wi-Fi locks) and wake the
+     * device when a sender starts a session; waking makes Fire OS turn the TV on over CEC.
      */
     private val screenReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context, i: Intent) {
             val asleep = i.action == Intent.ACTION_SCREEN_OFF
-            AirPlayDebugLog.log(TAG, "screen ${if (asleep) "off" else "on"}")
-            if (::receiver.isInitialized) receiver.setAsleep(asleep)
+            AirPlayDebugLog.log(TAG, "screen ${if (asleep) "off: holding Wi-Fi for wake-on-AirPlay" else "on"}")
+            setStayReachable(asleep)
         }
+    }
+
+    private var cpuLock: android.os.PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+
+    @Suppress("DEPRECATION")
+    private fun setStayReachable(on: Boolean) {
+        try {
+            if (on) {
+                val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+                val wm = applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager
+                if (cpuLock == null) cpuLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                    "FireTVAirPlay:reachable").apply { setReferenceCounted(false) }
+                if (wifiLock == null) wifiLock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                    "FireTVAirPlay:reachable").apply { setReferenceCounted(false) }
+                cpuLock?.acquire(); wifiLock?.acquire()
+            } else {
+                cpuLock?.takeIf { it.isHeld }?.release()
+                wifiLock?.takeIf { it.isHeld }?.release()
+            }
+        } catch (e: Exception) { AirPlayDebugLog.log(TAG, "reachable locks: ${e.message}") }
+    }
+
+    /** A sender is starting a session while we sleep: turn the screen (and the TV) on. */
+    @Suppress("DEPRECATION")
+    private fun wakeForSession(clientIp: String) {
+        val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        if (pm.isInteractive) return
+        AirPlayDebugLog.log(TAG, "waking up for session from $clientIp")
+        pm.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+            android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "FireTVAirPlay:wake").acquire(10_000)
     }
 
     /**
@@ -164,6 +197,8 @@ class AirPlayService : Service() {
         Log.d(TAG, "onDestroy — stopping receiver")
         job?.cancel()
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
+        AirPlayControlServer.onSessionStart = null
+        setStayReachable(false)
         if (::receiver.isInitialized) receiver.stop()
         AirPlayVideo.stop("service destroyed")
         AirPlayVideo.player = null

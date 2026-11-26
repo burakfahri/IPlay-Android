@@ -34,6 +34,11 @@ class AirPlayControlServer(
 ) {
     private val TAG = "AirPlayControlServer"
 
+    companion object {
+        /** Set by AirPlayService to wake the device when a sender starts a session. */
+        @Volatile var onSessionStart: ((clientIp: String) -> Unit)? = null
+    }
+
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile var isRunning: Boolean = false
         private set
@@ -103,6 +108,9 @@ class AirPlayControlServer(
                     val msgIn = "← ${request.method} ${request.uri} [${request.protocol}] ct=${request.contentType} len=${request.bodyBytes.size}"
                     Log.i(TAG, msgIn)
                     AirPlayDebugLog.log(TAG, msgIn)
+                    // A sender starting a session (not a status probe like /info or /debug-log).
+                    if (request.uri.startsWith("/pair-") || request.method == "SETUP" ||
+                        request.uri == "/play" || request.uri == "/web/open") onSessionStart?.invoke(clientIp)
 
                     val response = handler.handle(request)
 
