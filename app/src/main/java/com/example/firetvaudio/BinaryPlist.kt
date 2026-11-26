@@ -74,9 +74,9 @@ object BinaryPlist {
         val vals = mutableListOf<Int>()
 
         keys += writer.addString("deviceID");    vals += writer.addString(deviceId)
-        // Full 64-bit features matching mDNS Constants.AIRPLAY_FEATURES "0x5A7FFFE6,0x41E"
+        // Full 64-bit features matching mDNS Constants.AIRPLAY_FEATURES "0x5A7FFFF7,0x41E"
         // (bit 42 SupportsScreenMultiCodec for 4K HEVC; bits 0/4 AirPlay-video cleared — see Constants)
-        keys += writer.addString("features");    vals += writer.addLong(0x41E5A7FFFE6L)
+        keys += writer.addString("features");    vals += writer.addLong(0x41E5A7FFFF7L)
         keys += writer.addString("model");       vals += writer.addString(model)
         keys += writer.addString("pi");          vals += writer.addString(AirPlayUtils.generatePairingId(deviceId))
         keys += writer.addString("srcvers");     vals += writer.addString(srcvers)

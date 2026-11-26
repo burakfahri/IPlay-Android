@@ -114,6 +114,25 @@ class AirPlayControlServer(
                     output.write(response.toWireBytes())
                     output.flush()
 
+                    // ── PTTH upgrade (AirPlay video) ───────────────────────────
+                    // After 101 the direction flips: we send POST /event (FCUP)
+                    // requests and the sender answers with HTTP responses, which
+                    // are only logged. This connection never carries requests again.
+                    if (response.statusCode == 101) {
+                        AirPlayVideo.setReverseChannel(output)
+                        try {
+                            while (isRunning && !s.isClosed) {
+                                val reply = readRequest(input, clientIp) ?: break
+                                reqCount++
+                                AirPlayDebugLog.log(TAG, "reverse ← ${reply.method} ${reply.uri} ${reply.protocol}")
+                            }
+                        } finally {
+                            AirPlayVideo.clearReverseChannel(output)
+                        }
+                        endReason = "reverse channel closed"
+                        break
+                    }
+
                     // ── HAP session upgrade ────────────────────────────────────
                     // After pair-verify M4 is sent, all subsequent traffic is
                     // encrypted with ChaCha20-Poly1305 using per-direction keys.

@@ -102,7 +102,7 @@ object AirPlayUtils {
     <key>deviceID</key>
     <string>$deviceId</string>
     <key>features</key>
-    <integer>1518338022</integer>
+    <integer>1518338039</integer>
     <key>model</key>
     <string>$model</string>
     <key>pi</key>

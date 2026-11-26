@@ -40,6 +40,7 @@ class RtspHandler(
         "GET"           -> handleGet(request)
         "OPTIONS"       -> handleOptions(request)
         "POST"          -> handlePost(request)
+        "PUT"           -> handlePut(request)
         "ANNOUNCE"      -> handleAnnounce(request)
         "SETUP"         -> handleSetup(request)
         "RECORD"        -> handleRecord(request)
@@ -83,6 +84,21 @@ class RtspHandler(
                 )
             }
         }
+        req.uri.startsWith("/playback-info") -> handlePlaybackInfo(req)
+        req.uri.startsWith("/scrub") -> {
+            // Legacy GET /scrub: plain-text position report
+            val snap = AirPlayVideo.snapshot()
+            RtspResponse.ok(
+                req.protocol, req.cseq,
+                mapOf("Content-Type" to "text/parameters"),
+                "duration: ${snap?.duration ?: 0.0}\nposition: ${snap?.position ?: 0.0}\n"
+            )
+        }
+        req.uri.startsWith("/getProperty") -> {
+            AirPlayDebugLog.log(TAG, "GET ${req.uri} (unhandled)")
+            RtspResponse.ok(req.protocol, req.cseq)
+        }
+        req.uri.substringBefore('?').endsWith(".m3u8") -> handleHlsPlaylist(req)
         req.uri == "/debug-log" -> {
             RtspResponse.ok(
                 req.protocol, req.cseq,
@@ -150,6 +166,42 @@ class RtspHandler(
                 RtspResponse.okBinary(req.protocol, req.cseq, responseBytes,
                     extraHeaders = mapOf("Content-Type" to ct))
             }
+            // FairPlay v2 variant (sent in AirPlay video mode) is not implemented; 421 makes the
+            // sender fall back, as in UxPlay http_handler_fpsetup2.
+            req.uri.startsWith("/fp-setup2") -> {
+                AirPlayDebugLog.log(TAG, "fp-setup2 (${req.bodyBytes.size}B) → 421 Misdirected Request")
+                RtspResponse.error(req.protocol, req.cseq, 421, "Misdirected Request")
+            }
+            req.uri.startsWith("/reverse") -> {
+                AirPlayDebugLog.log(TAG, "reverse: purpose=${req.headers["x-apple-purpose"]} upgrade=${req.headers["upgrade"]}")
+                RtspResponse(
+                    "HTTP/1.1", 101, "Switching Protocols",
+                    mapOf("Connection" to "Upgrade", "Upgrade" to "PTTH/1.0")
+                )
+            }
+            req.uri.startsWith("/play") -> {
+                onStatusChange("Video handoff…", req.clientIp.ifBlank { null })
+                val ok = AirPlayVideo.handlePlay(req.headers["x-apple-session-id"], req.contentType, req.bodyBytes, this)
+                if (ok) RtspResponse.ok(req.protocol, req.cseq)
+                else RtspResponse.error(req.protocol, req.cseq, 400, "Bad Request")
+            }
+            req.uri.startsWith("/action") -> {
+                val ok = AirPlayVideo.handleAction(req.headers["x-apple-session-id"], req.bodyBytes)
+                if (ok) RtspResponse.ok(req.protocol, req.cseq)
+                else RtspResponse.error(req.protocol, req.cseq, 400, "Bad Request")
+            }
+            req.uri.startsWith("/scrub") -> {
+                queryDouble(req.uri, "position")?.let { AirPlayVideo.scrub(it) }
+                RtspResponse.ok(req.protocol, req.cseq)
+            }
+            req.uri.startsWith("/rate") -> {
+                queryDouble(req.uri, "value")?.let { AirPlayVideo.rate(it) }
+                RtspResponse.ok(req.protocol, req.cseq)
+            }
+            req.uri.startsWith("/stop") -> {
+                AirPlayVideo.stop("POST /stop")
+                RtspResponse.ok(req.protocol, req.cseq)
+            }
             req.uri.startsWith("/fp-setup") -> {
                 val fpResp = when (req.bodyBytes.size) {
                     16  -> fairPlay.setup(req.bodyBytes)
@@ -171,6 +223,58 @@ class RtspHandler(
                 RtspResponse.ok(req.protocol, req.cseq)
             }
         }
+    }
+
+    // ── AirPlay video (URL handoff) ────────────────────────────────────────────
+
+    private fun queryDouble(uri: String, key: String): Double? =
+        uri.substringAfter('?', "").split('&')
+            .firstOrNull { it.substringBefore('=') == key }
+            ?.substringAfter('=')?.toDoubleOrNull()
+
+    /** PUT /setProperty?<name>: acknowledge the known properties with errorCode 0 (UxPlay does the same). */
+    private fun handlePut(req: RtspRequest): RtspResponse {
+        if (!req.uri.startsWith("/setProperty")) {
+            return RtspResponse.error(req.protocol, req.cseq, 404, "Not Found")
+        }
+        val prop = req.uri.substringAfter('?', "")
+        AirPlayDebugLog.log(TAG, "setProperty $prop")
+        return if (prop in KNOWN_VIDEO_PROPERTIES) {
+            RtspResponse.ok(
+                req.protocol, req.cseq,
+                mapOf("Content-Type" to "text/x-apple-plist+xml"),
+                HlsPlaylists.buildErrorCodePlistXml(0)
+            )
+        } else RtspResponse.ok(req.protocol, req.cseq)
+    }
+
+    private fun handlePlaybackInfo(req: RtspRequest): RtspResponse {
+        val snap = AirPlayVideo.snapshot() ?: return RtspResponse.ok(req.protocol, req.cseq)
+        if (snap.ended) {
+            AirPlayVideo.stop("playback ended")
+            return RtspResponse.ok(req.protocol, req.cseq)
+        }
+        return RtspResponse.ok(
+            req.protocol, req.cseq,
+            mapOf("Content-Type" to "text/x-apple-plist+xml"),
+            HlsPlaylists.buildPlaybackInfoXml(snap)
+        )
+    }
+
+    /** GET from the local player for a rewritten HLS playlist. */
+    private fun handleHlsPlaylist(req: RtspRequest): RtspResponse {
+        val body = AirPlayVideo.servePlaylist(req.uri)
+        AirPlayDebugLog.log(TAG, "HLS GET ${req.uri} → ${body?.length ?: "404"}")
+        if (body == null) return RtspResponse.error(req.protocol, req.cseq, 404, "Not Found")
+        return RtspResponse(
+            req.protocol, 200, "OK",
+            mapOf(
+                "Content-Type" to "application/x-mpegURL; charset=utf-8",
+                "Access-Control-Allow-Origin" to "*",
+                "Access-Control-Allow-Headers" to "Content-type"
+            ),
+            body
+        )
     }
 
     // ── RTSP handlers ──────────────────────────────────────────────────────────
@@ -383,6 +487,7 @@ class RtspHandler(
      * full TEARDOWN; without this the last video frame stays frozen on screen.
      */
     fun connectionClosed(clientIp: String) {
+        AirPlayVideo.connectionClosed(this)
         session?.let { s ->
             AirPlayDebugLog.log(TAG, "Control connection closed with live session ${s.sessionId}; ending it")
             onStatusChange("Session ended", clientIp.ifBlank { null })
@@ -448,6 +553,11 @@ class RtspHandler(
     fun currentSession(): RtspSessionState? = session
 
     companion object {
+        val KNOWN_VIDEO_PROPERTIES = setOf(
+            "actionAtItemEnd", "selectedMediaArray", "reverseEndTime", "forwardEndTime",
+            "interstitialEvents", "textMarkupArray", "isInterestedInDateRange"
+        )
+
         const val SUPPORTED_METHODS =
             "ANNOUNCE, SETUP, RECORD, PAUSE, FLUSH, TEARDOWN, " +
             "OPTIONS, GET_PARAMETER, SET_PARAMETER, POST, GET"

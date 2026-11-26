@@ -3,6 +3,7 @@ package com.example.firetvaudio
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -29,6 +30,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -37,6 +40,7 @@ class MainActivity : ComponentActivity() {
     private val connectedDevice  = mutableStateOf<String?>(null)
     private val isStreaming      = mutableStateOf(false)
     private val videoAspectRatio = mutableStateOf(16f / 9f)
+    private val videoModeActive  = mutableStateOf(AirPlayVideo.isActive())
     @Volatile private var surfaceViewRef: SurfaceView? = null
 
     override fun onNewIntent(intent: Intent) {
@@ -75,6 +79,10 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        AirPlayService.onVideoActiveChanged = { active ->
+            runOnUiThread { videoModeActive.value = active }
+        }
+
         // Launch the foreground service (idempotent — safe to call multiple times)
         startForegroundService(Intent(this, AirPlayService::class.java))
 
@@ -87,11 +95,42 @@ class MainActivity : ComponentActivity() {
                     videoAspectRatio   = videoAspectRatio.value,
                     onSurfaceViewReady = { sv -> surfaceViewRef = sv }
                 )
+                if (videoModeActive.value) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                AirPlayService.videoPlayer?.attachView(this)
+                            }
+                        },
+                        onRelease = { AirPlayService.videoPlayer?.attachView(null) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
     }
 
+    /** Remote: Back ends AirPlay video, play/pause and center toggle it. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (videoModeActive.value && event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_BACK -> { AirPlayVideo.stop("remote back"); return true }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    val playing = (AirPlayVideo.snapshot()?.rate ?: 0.0) > 0.0
+                    AirPlayVideo.rate(if (playing) 0.0 else 1.0)
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onDestroy() {
+        AirPlayService.onVideoActiveChanged = null
         AirPlayService.statusCallback     = null
         AirPlayService.onVideoSizeChanged = null
         AirPlayService.videoSurface       = null

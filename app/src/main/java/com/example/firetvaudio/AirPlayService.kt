@@ -49,6 +49,10 @@ class AirPlayService : Service() {
 
         /** Optional callback invoked when the decoded video crop dimensions change. */
         @Volatile var onVideoSizeChanged: ((width: Int, height: Int) -> Unit)? = null
+
+        /** AirPlay video mode (URL handoff): the player and its on/off callback for MainActivity. */
+        @Volatile var videoPlayer: ExoVideoPlayer? = null
+        @Volatile var onVideoActiveChanged: ((Boolean) -> Unit)? = null
     }
 
     // ── Service lifecycle ─────────────────────────────────────────────────────
@@ -57,6 +61,7 @@ class AirPlayService : Service() {
         super.onCreate()
         installBouncyCastle()
         createNotificationChannel()
+        setupVideoMode()
         Log.d(TAG, "Service created")
     }
 
@@ -72,6 +77,25 @@ class AirPlayService : Service() {
             Log.d(TAG, "BouncyCastle provider installed")
         } catch (e: Exception) {
             Log.w(TAG, "BouncyCastle install warning: ${e.message}")
+        }
+    }
+
+    private fun setupVideoMode() {
+        val player = ExoVideoPlayer(applicationContext)
+        videoPlayer = player
+        AirPlayVideo.player = player
+        AirPlayVideo.onActiveChanged = { active ->
+            statusCallback?.invoke(if (active) "▶ AirPlay video" else "Ready for AirPlay", null)
+            onVideoActiveChanged?.invoke(active)
+            if (active) {
+                // Bring the player to the front like an Apple TV does; harmless if already visible.
+                try {
+                    startActivity(Intent(this, MainActivity::class.java).addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not bring MainActivity to front: ${e.message}")
+                }
+            }
         }
     }
 
@@ -105,6 +129,9 @@ class AirPlayService : Service() {
         Log.d(TAG, "onDestroy — stopping receiver")
         job?.cancel()
         if (::receiver.isInitialized) receiver.stop()
+        AirPlayVideo.stop("service destroyed")
+        AirPlayVideo.player = null
+        AirPlayVideo.onActiveChanged = null
         super.onDestroy()
     }
 
