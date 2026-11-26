@@ -1,8 +1,6 @@
 package com.example.firetvaudio
 
 import android.content.Context
-import android.net.nsd.NsdManager
-import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.util.Log
 import java.net.Inet4Address
@@ -19,18 +17,10 @@ class mDNSService(private val context: Context) {
 
     private val TAG = "mDNSService"
 
-    private val nsdManager: NsdManager =
-        context.getSystemService(Context.NSD_SERVICE) as NsdManager
-
-    private var registrationListener: NsdManager.RegistrationListener? = null
+    private var responder: MdnsResponder? = null
     private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
 
-    // Register once and leave it. Periodic re-registration was tried (Nov 2026) and
-    // made things worse: each unregister multicasts a goodbye, and on Wi-Fi that loses
-    // multicast the sender can get the goodbye but miss the re-announce. The
-    // "disappears after a few minutes" symptom was multicast loss on the Wi-Fi
-    // (TV answered ~10–30% of queries), not mdnsd dropping the record.
-    private var serviceInfo: NsdServiceInfo? = null
+    // Our own responder instead of NsdManager: see MdnsResponder for why.
 
     // ── Public API ───────────────────────────────────────────────────────────
 
@@ -58,84 +48,46 @@ class mDNSService(private val context: Context) {
             Log.w(TAG, "MulticastLock acquire warning: ${e.message}")
         }
 
-        val serviceInfo = NsdServiceInfo().apply {
-            this.serviceName = serviceName
-            this.serviceType = Constants.SERVICE_TYPE
-            this.port        = port
-            // All fields must be present for macOS Screen Mirroring to recognise the device
-            setAttribute("deviceid",  deviceId)
-            setAttribute("features",  Constants.AIRPLAY_FEATURES)
-            setAttribute("flags",     Constants.AIRPLAY_FLAGS)
-            setAttribute("model",     Constants.AIRPLAY_MODEL)
-            setAttribute("srcvers",   Constants.AIRPLAY_SRCVERS)
-            setAttribute("vv",        "2")   // AirPlay version hint
-            // pi = pairing UUID — the "Accessory Pairing Identifier" used in pair-verify
-            // signatures. Must match the pi in /info and the identifier signed in HAP.
-            setAttribute("pi",        AirPlayUtils.generatePairingId(deviceId))
-            // Extra AirPlay 2 TXT attributes
-            setAttribute("acl",       "0")
-            setAttribute("rsf",       "0x3")
-            setAttribute("protovers", "1.1")
-            setAttribute("fv",        "p20.10.00.4102")
-            setAttribute("gcgl",      "0")
-            setAttribute("gid",       AirPlayUtils.generatePairingId(deviceId))
-            // pk = Ed25519 public key (64 hex chars).
-            // macOS Ventura/Sonoma REQUIRES this field to show the device in Screen
-            // Mirroring. iOS does not require it (AirPlay 1 path), which is why the
-            // device appears on iPhone but not on Mac without this field.
-            if (pkHex.isNotEmpty()) setAttribute("pk", pkHex)
-        }
+        // TXT keys — all must be present for macOS/iOS to show the device.
+        val txt = listOf(
+            "deviceid"  to deviceId,
+            "features"  to Constants.AIRPLAY_FEATURES,
+            "flags"     to Constants.AIRPLAY_FLAGS,
+            "model"     to Constants.AIRPLAY_MODEL,
+            "srcvers"   to Constants.AIRPLAY_SRCVERS,
+            "vv"        to "2",
+            // pi = "Accessory Pairing Identifier"; must match /info and pair-verify.
+            "pi"        to AirPlayUtils.generatePairingId(deviceId),
+            "acl"       to "0",
+            "rsf"       to "0x3",
+            "protovers" to "1.1",
+            "fv"        to "p20.10.00.4102",
+            "gcgl"      to "0",
+            "gid"       to AirPlayUtils.generatePairingId(deviceId),
+        ) + (if (pkHex.isNotEmpty()) listOf("pk" to pkHex) else emptyList())  // macOS needs pk
 
-        this.serviceInfo = serviceInfo
-        this.onRegistered = onRegistered
-        this.onFailed = onFailed
-        register(first = true)
-    }
-
-    private var onRegistered: (String) -> Unit = {}
-    private var onFailed: (Int) -> Unit = {}
-
-    private fun register(first: Boolean) {
-        val info = serviceInfo ?: return
-        val listener = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(info: NsdServiceInfo) {
-                Log.d(TAG, "Service registered as: ${info.serviceName}")
-                AirPlayDebugLog.log(TAG, "mDNS registered as ${info.serviceName}")
-                if (first) onRegistered(info.serviceName)
-            }
-            override fun onRegistrationFailed(info: NsdServiceInfo?, errorCode: Int) {
-                Log.e(TAG, "Registration failed: $errorCode")
-                AirPlayDebugLog.log(TAG, "mDNS registration failed: $errorCode")
-                if (first) onFailed(errorCode)
-            }
-            override fun onServiceUnregistered(info: NsdServiceInfo) {
-                Log.d(TAG, "Service unregistered: ${info.serviceName}")
-            }
-            override fun onUnregistrationFailed(info: NsdServiceInfo?, errorCode: Int) {
-                Log.e(TAG, "Unregistration failed: $errorCode")
-            }
-        }
-
-        registrationListener = listener
         try {
-            nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+            responder?.stop()
+            // A '.' would split the DNS label, so the instance name must not contain one.
+            val instance = serviceName.replace('.', ' ').trim().take(63)
+            responder = MdnsResponder(
+                instance  = instance,
+                hostLabel = "FireTV-" + deviceId.replace(":", ""),
+                port      = port,
+                txt       = txt,
+                ipv4      = { getLocalIPAddress() }
+            ).also { it.start() }
+            onRegistered(instance)
         } catch (e: Exception) {
-            Log.e(TAG, "Exception registering service: ${e.message}")
-            AirPlayDebugLog.log(TAG, "mDNS register exception: ${e.message}")
-            if (first) onFailed(-1)
+            Log.e(TAG, "mDNS responder failed: ${e.message}")
+            AirPlayDebugLog.log(TAG, "mDNS responder failed: ${e.message}")
+            onFailed(-1)
         }
     }
 
     fun stopAdvertising() {
-        registrationListener?.let {
-            try {
-                nsdManager.unregisterService(it)
-                Log.d(TAG, "Service unregistered")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error unregistering: ${e.message}")
-            }
-            registrationListener = null
-        }
+        responder?.stop()
+        responder = null
         try {
             if (multicastLock?.isHeld == true) {
                 multicastLock?.release()
