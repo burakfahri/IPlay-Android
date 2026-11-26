@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">AirPlay Receiver</string>
     <string name="status_initializing">Initializing…</string>
-    <string name="status_waiting">Waiting for MacBook…</string>
+    <string name="status_waiting">Ready for AirPlay</string>
     <string name="status_connected">Connected to MacBook</string>
     <string name="status_error">Error</string>
 </resources>

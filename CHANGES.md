@@ -4,7 +4,63 @@ This file is maintained by the AI assistant so that each new session can read it
 
 ---
 
-## Session 4 — Protocol bug fixes (current)
+## Session 5 — Real-device stability: drops, freezes, video handoff (2026-11-26, current)
+
+Tested on a real **Fire TV Stick 4K Max (AFTKA, MediaTek MT8696)** at `192.168.50.209:5555` with an iPhone 16 Pro and a MacBook Air.
+Starting symptom: *"mirroring works, then drops after a while"*, plus stutters, and the device sometimes not connectable.
+
+### Root causes found and fixed
+
+| # | Symptom | Root cause (evidence) | Fix |
+|---|---------|-----------------------|-----|
+| 1 | Session drops ~1–2 min in, YouTube/Chrome video stuck at 0:00, "Connected to AirPlay" on TV | We advertised `features` bit 0 (Video) and bit 4 (VideoHTTPLiveStreams). When a video starts, iOS leaves mirroring and hands playback to the **AirPlay video protocol**: it opens side connections every ~30 s doing `pair-verify → /server-info → /fp-setup ×2 → /fp-setup2` (logs 12:14:30, 13:08:07/37, 13:09:07, 13:16:14). We don't implement `/fp-setup2` or `/play`, so playback never starts and iOS finally drops the control connection. | `features` → `0x5A7FFFE6,0x41E` (bits 0 and 4 cleared, same as UxPlay; bit 8 ScreenRotate kept). Changed in `Constants.AIRPLAY_FEATURES`, `BinaryPlist` `/info` (`0x41E5A7FFFE6`), XML plist (`1518338022`) and CLAUDE.md. Video now plays inside the mirror. |
+| 2 | Lag, "feels like 30 fps", then hundreds of `VideoDecoder decode error: null` | `AudioReceiver.stop()` sets `isRunning=false` and closes the socket, but `start()` flips `isRunning` back to `true` immediately. The **old receive thread** never notices, spins on its closed socket: 25,110 × `Audio receive error: Socket closed` between 12:57:24 and 13:03 — a CPU busy-loop triggered on every audio re-SETUP. | Per-start `generation` counter; receive/playback loops exit when their generation is stale or their socket is closed. Verified: 0 occurrences in later sessions. |
+| 3 | TV stays frozen on the last frame after the phone stops mirroring | iOS usually ends mirroring by **closing the control connection without a full TEARDOWN** (only audio `type=96` TEARDOWNs arrive). `onSessionEnded` was only called on a full TEARDOWN. | `RtspHandler.connectionClosed()` called from `AirPlayControlServer` when a connection closes with a live session; `AirPlayReceiver.onSessionEnded` ignores stale session IDs so an old connection closing can't kill a newer session. |
+| 4 | Device visible but `EADDRINUSE`, re-advertised identity, receiver orphaned | `MainActivity` calls `startForegroundService` on every launch and `AirPlayService.onStartCommand` built a **second** `AirPlayReceiver` each time (log: `Control server failed to start: bind failed: EADDRINUSE`, 12:03, 12:11, 13:03). | `onStartCommand` is idempotent (returns early if `receiver` is initialized). |
+| 5 | Disconnect reasons invisible | Fire OS drops `Log.d` from logcat; connection close / mirroring-stream end were only `Log.d`. | Connection close logs duration, request count, last request and reason (`Log.i` + `AirPlayDebugLog`); mirroring stream end logs packet count. |
+
+Also included in this commit: previously uncommitted work from earlier sessions (HEVC/4K mirroring, `MirroringVideoReceiver`/`VideoDecoder` rework, audio AES-CBC key caching, UI), which is what was running on the device during these tests.
+
+### Findings that are NOT bugs (don't re-investigate)
+
+- **Netflix (and Disney+, Prime, Apple TV+) show black video while mirroring.** iOS strips FairPlay-protected video layers from the mirror stream (UI like the ✕ button and spinner still arrive). Same on a real Apple TV; no receiver-side fix exists. Use the native Fire TV Netflix app.
+- **Mac mirroring arrives as H.264 1920×1080** even though the header says 3840×2160 — macOS chooses this when mirroring the built-in display. For 4K, use "Use as separate display" and pick 4K in Displays settings.
+- **iPhone uses HEVC**: 994×2160 portrait, 3840×1766 landscape. Measured **59.9 fps** on the SurfaceView (frame intervals 16.3–17.1 ms).
+- **4K60 is within hardware limits**: `OMX.MTK.VIDEO.DECODER.HEVC` max 4096×2304, 2,211,840 blocks/s ≈ 68 fps at 4K. Panel runs 3840×2160 @ 59.94 Hz (UI is 1920×1080).
+- **"Connecting…" forever / never reaching the TV** (12:36–12:49) was a network problem: zero packets from the iPhone reached the Fire TV (`/proc/net/tcp*` + `PassiveOpens` stayed flat) while Mac↔Fire TV and Mac↔iPhone TCP worked. Fixed by restarting the iPhone (it came back with a new IPv6 link-local address). Not caused by the app.
+- An ANR at 12:49 was a slow cold start while Netflix and Amazon services loaded the CPU (load 10.5), not a code hang.
+
+### Debugging recipe that worked
+
+```bash
+ADB=~/Library/Android/sdk/platform-tools/adb
+$ADB connect 192.168.50.209:5555
+curl http://192.168.50.209:7000/debug-log      # in-memory app log (last 500 lines) — best source
+$ADB -s 192.168.50.209:5555 logcat -v time AirPlayControlServer:V MirroringVideoReceiver:V VideoDecoder:V AudioReceiver:V RtspHandler:V '*:S'
+$ADB -s 192.168.50.209:5555 exec-out screencap -p > tv.png      # what the TV shows
+# real rendered fps:
+$ADB -s 192.168.50.209:5555 shell dumpsys SurfaceFlinger --latency 'SurfaceView - com.example.firetvaudio/com.example.firetvaudio.MainActivity#0'
+```
+
+Gradle on this machine: `~/.gradle/wrapper/dists/gradle-8.14-bin/38aieal9i53h9rfe7vjup95b9/gradle-8.14/bin/gradle` (the 8.2 path in CLAUDE.md does not exist here).
+
+### Verification
+
+- `gradle test`: 812 tests, 0 failures. `python3 run_tests.py`: 243/243.
+- On device: iPhone connects, YouTube/Chrome video plays inside the mirror without dropping, TV returns to "Ready for AirPlay" when mirroring stops.
+
+### What still needs to be done
+
+1. **AirPlay video mode ("instant fullscreen" like Apple TV)** — implement the `/play` handoff: `/fp-setup2`, `/play` (Content-Location URL), `/scrub`, `/rate`, `/playback-info`, `/stop`, and play the URL with ExoPlayer on the Fire TV. Only works for non-DRM content (YouTube, Safari/Chrome). Requires re-enabling features bits 0/4 once it works. Tracked as a GitHub issue.
+2. **Persist the Ed25519 key** across reinstalls if not already (check `HapPairing` key storage) so iOS doesn't re-pair.
+3. **fps/resolution stats log** in `MirroringVideoReceiver` (every 5 s) — today fps can only be measured via `dumpsys SurfaceFlinger --latency`.
+4. **Confirm the 4K video plane** is composited at 3840×2160 and not scaled through the 1080p UI layer.
+5. **`fp-setup unknown body size 120`** warning will disappear once (1) is done; harmless with bits 0/4 cleared.
+6. Update the Gradle path in CLAUDE.md for this machine.
+
+---
+
+## Session 4 — Protocol bug fixes
 
 ### Bugs fixed
 

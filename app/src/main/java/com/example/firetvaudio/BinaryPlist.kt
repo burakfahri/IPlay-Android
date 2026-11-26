@@ -74,8 +74,9 @@ object BinaryPlist {
         val vals = mutableListOf<Int>()
 
         keys += writer.addString("deviceID");    vals += writer.addString(deviceId)
-        // Full 64-bit features matching mDNS "0x5A7FFFF7,0x1E" -> (0x1E << 32) | 0x5A7FFFF7
-        keys += writer.addString("features");    vals += writer.addLong(0x1E5A7FFFF7L)
+        // Full 64-bit features matching mDNS Constants.AIRPLAY_FEATURES "0x5A7FFFE6,0x41E"
+        // (bit 42 SupportsScreenMultiCodec for 4K HEVC; bits 0/4 AirPlay-video cleared — see Constants)
+        keys += writer.addString("features");    vals += writer.addLong(0x41E5A7FFFE6L)
         keys += writer.addString("model");       vals += writer.addString(model)
         keys += writer.addString("pi");          vals += writer.addString(AirPlayUtils.generatePairingId(deviceId))
         keys += writer.addString("srcvers");     vals += writer.addString(srcvers)
@@ -98,14 +99,14 @@ object BinaryPlist {
         )
         val dVals = listOf(
             writer.addInt(14),
-            writer.addInt(1080),
-            writer.addInt(1080),
+            writer.addInt(2160),
+            writer.addInt(2160),
             writer.addInt(60),
             writer.addBoolean(false),
             writer.addInt(60),
             writer.addString(AirPlayUtils.generatePairingId(deviceId)),
-            writer.addInt(1920),
-            writer.addInt(1920)
+            writer.addInt(3840),
+            writer.addInt(3840)
         )
         val displayDict = writer.addDict(dKeys, dVals)
         keys += writer.addString("displays");    vals += writer.addArray(listOf(displayDict))

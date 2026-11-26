@@ -80,6 +80,11 @@ class AirPlayControlServer(
     private fun handleConnection(socket: Socket, clientIp: String) {
         val handler = RtspHandler(hapPairing, onStatusChange, onSessionReady, onSessionEnded, onSessionUpdated, onVolumeChange)
         AirPlayDebugLog.log(TAG, "Client connected: $clientIp")
+        Log.i(TAG, "Client connected: $clientIp")
+        val connStart = System.currentTimeMillis()
+        var reqCount = 0
+        var lastReq = "-"
+        var endReason = "loop ended"
         try {
             socket.use { s ->
                 val rawIn  = s.inputStream
@@ -90,7 +95,10 @@ class AirPlayControlServer(
                 var output: java.io.OutputStream = rawOut
 
                 while (isRunning && !s.isClosed) {
-                    val request = readRequest(input, clientIp) ?: break
+                    val request = readRequest(input, clientIp)
+                    if (request == null) { endReason = "peer closed / unreadable request"; break }
+                    reqCount++
+                    if (request.uri != "/feedback") lastReq = "${request.method} ${request.uri}"
 
                     val msgIn = "← ${request.method} ${request.uri} [${request.protocol}] ct=${request.contentType} len=${request.bodyBytes.size}"
                     Log.i(TAG, msgIn)
@@ -116,17 +124,17 @@ class AirPlayControlServer(
                         Log.d(TAG, "→ HAP encrypted session started for $clientIp")
                     }
 
-                    if (request.headers["connection"]?.lowercase() == "close") break
+                    if (request.headers["connection"]?.lowercase() == "close") { endReason = "Connection: close"; break }
                 }
             }
         } catch (e: Exception) {
-            if (isRunning) {
-                Log.d(TAG, "Connection ended for $clientIp: ${e.message}")
-                AirPlayDebugLog.log(TAG, "Connection ended for $clientIp: ${e.message}")
-            }
+            endReason = "${e.javaClass.simpleName}: ${e.message}"
         }
-        Log.d(TAG, "Client disconnected: $clientIp")
-        AirPlayDebugLog.log(TAG, "Client disconnected: $clientIp")
+        if (isRunning) handler.connectionClosed(clientIp)
+        val summary = "Client disconnected: $clientIp after ${(System.currentTimeMillis() - connStart) / 1000}s, " +
+            "$reqCount reqs, last=$lastReq, reason=$endReason"
+        Log.i(TAG, summary)
+        AirPlayDebugLog.log(TAG, summary)
     }
 
     // ── Request parser (raw bytes, no charset conversion) ─────────────────────

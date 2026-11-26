@@ -2,137 +2,221 @@ package com.example.firetvaudio
 
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Build
+import android.os.Process
 import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
+import kotlin.concurrent.thread
 
 /**
- * H.264 hardware decoder backed by Android's [MediaCodec] API.
+ * Hardware H.264 / H.265 (HEVC) decoder backed by Android's [MediaCodec] API.
  *
- * Frames decoded by the codec are rendered directly to the [Surface] passed
- * in [configure], so no memory copy is needed — the decoded YUV data stays
- * in the GPU and is composited by SurfaceFlinger.
- *
- * Usage:
- *   decoder.configure(surface, width, height)
- *   decoder.start()
- *   // for each NAL unit (with 4-byte Annex B start code) from NaluAssembler:
- *   decoder.decode(nalUnit, presentationTimeUs)
- *   // on session end:
- *   decoder.stop()
- *   decoder.release()
- *
- * Thread-safety: [decode] may be called from the RTP receiver thread.
- * [configure]/[start]/[stop]/[release] should be called from the service thread.
+ * Input queueing and output draining are decoupled onto separate locks and a
+ * dedicated [VideoDecoderDrain] thread so decoded frames render immediately
+ * without waiting for the next incoming network packet.
  */
 class VideoDecoder {
 
     private val TAG = "VideoDecoder"
+    private val inputLock = Any()
+    private val outputLock = Any()
+    private val outputBufferInfo = MediaCodec.BufferInfo()
 
     @Volatile private var codec: MediaCodec? = null
+    @Volatile private var drainThread: Thread? = null
 
     @Volatile
     var isRunning: Boolean = false
         private set
 
-    // ── Lifecycle ──────────────────────────────────────────────────────────────
+    @Volatile
+    var currentMimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC
+        private set
 
-    /**
-     * Configures the codec for H.264 decoding into [surface].
-     * Safe to call multiple times — releases the previous codec first.
-     */
-    fun configure(surface: Surface, width: Int, height: Int) {
-        release()   // clean up any previous instance
-        val format = MediaFormat.createVideoFormat(
-            MediaFormat.MIMETYPE_VIDEO_AVC, width, height
-        )
-        format.setInteger(
-            MediaFormat.KEY_MAX_INPUT_SIZE,
-            MAX_INPUT_BYTES
-        )
-        codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        codec!!.configure(format, surface, null /* crypto */, 0 /* flags */)
-        Log.d(TAG, "Decoder configured: ${width}×$height")
-    }
+    @Volatile
+    var configuredSurface: Surface? = null
+        private set
 
     private var loggedFirstFrame = false
 
-    /** Starts the codec. Call after [configure]. */
+    // ── Lifecycle ──────────────────────────────────────────────────────────────
+
+    /**
+     * Configures the codec for adaptive H.264 or H.265 decoding into [surface].
+     * Safe to call multiple times — releases the previous codec first.
+     */
+    fun configure(
+        surface: Surface,
+        width: Int,
+        height: Int,
+        mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC
+    ) {
+        synchronized(inputLock) {
+            releaseLocked()
+            synchronized(outputLock) {
+                currentMimeType = mimeType
+                configuredSurface = surface
+                val format = MediaFormat.createVideoFormat(mimeType, width, height)
+                format.setInteger(MediaFormat.KEY_MAX_WIDTH, 3840)
+                format.setInteger(MediaFormat.KEY_MAX_HEIGHT, 2160)
+                format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_INPUT_BYTES)
+                if (Build.VERSION.SDK_INT >= 23) {
+                    format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                }
+                val mc = MediaCodec.createDecoderByType(mimeType)
+                mc.configure(format, surface, null /* crypto */, 0 /* flags */)
+                codec = mc
+                Log.d(TAG, "Decoder configured ($mimeType): ${width}×$height")
+            }
+        }
+    }
+
+    /** Starts the codec and its dedicated output drain thread. */
     fun start() {
-        loggedFirstFrame = false
-        codec?.let {
-            it.start()
-            isRunning = true
-            Log.d(TAG, "Decoder started")
+        synchronized(inputLock) {
+            synchronized(outputLock) {
+                loggedFirstFrame = false
+                codec?.let {
+                    it.start()
+                    isRunning = true
+                    drainThread = thread(name = "VideoDecoderDrain", isDaemon = true) {
+                        runOutputDrainLoop()
+                    }
+                    Log.d(TAG, "Decoder started ($currentMimeType)")
+                }
+            }
         }
     }
 
     /** Stops the codec without releasing its resources (can be restarted). */
     fun stop() {
-        isRunning = false
-        try {
-            codec?.stop()
-        } catch (e: Exception) {
-            Log.w(TAG, "stop: ${e.message}")
+        synchronized(inputLock) {
+            stopLocked()
         }
     }
 
     /** Stops and releases the codec. Must be called to free GPU resources. */
     fun release() {
-        stop()
-        try {
-            codec?.release()
-        } catch (e: Exception) {
-            Log.w(TAG, "release: ${e.message}")
+        synchronized(inputLock) {
+            releaseLocked()
         }
-        codec = null
+    }
+
+    private fun stopLocked() {
+        isRunning = false
+        val dt = drainThread
+        drainThread = null
+        if (dt != null && dt !== Thread.currentThread()) {
+            dt.interrupt()
+            try {
+                dt.join(300)
+            } catch (_: InterruptedException) {}
+        }
+        synchronized(outputLock) {
+            try {
+                codec?.stop()
+            } catch (e: Exception) {
+                Log.w(TAG, "stop: ${e.message}")
+            }
+        }
+    }
+
+    private fun releaseLocked() {
+        stopLocked()
+        synchronized(outputLock) {
+            try {
+                codec?.release()
+            } catch (e: Exception) {
+                Log.w(TAG, "release: ${e.message}")
+            }
+            codec = null
+            configuredSurface = null
+        }
     }
 
     // ── Decoding ───────────────────────────────────────────────────────────────
 
-    /**
-     * Submits one H.264 NAL unit (with 4-byte Annex B start code) to the
-     * decoder input queue.
-     *
-     * Decoded frames are automatically released to the Surface by
-     * [drainOutputBuffers], which is called after each input submission.
-     *
-     * SPS (type 7) and PPS (type 8) NAL units must be fed to the codec so
-     * it can initialise its parameter sets; they do not produce output frames.
-     */
+    /** Submits one H.264/H.265 Annex-B access unit to the decoder input queue. */
     fun decode(nalUnit: ByteArray, presentationTimeUs: Long = 0L, flags: Int = 0) {
-        val c = codec ?: return
-        if (!isRunning) return
-        if (nalUnit.size < MIN_NAL_SIZE) return   // start code (4) + type byte (1)
+        decode(nalUnit, 0, nalUnit.size, presentationTimeUs, flags, null)
+    }
 
-        try {
-            drainOutputBuffers(c)
-            val inputIndex = c.dequeueInputBuffer(INPUT_TIMEOUT_US)
-            if (inputIndex < 0) return   // no buffer available right now — drop frame
+    /**
+     * Submits an Annex-B slice/access unit from [nalUnit] (`[offset, offset+length)`),
+     * optionally preceded by [prefix] (e.g. cached VPS/SPS/PPS), directly into the MediaCodec
+     * input ByteBuffer without intermediate array concatenation.
+     */
+    fun decode(
+        nalUnit: ByteArray,
+        offset: Int,
+        length: Int,
+        presentationTimeUs: Long = 0L,
+        flags: Int = 0,
+        prefix: ByteArray? = null
+    ) {
+        synchronized(inputLock) {
+            val c = codec ?: return
+            if (!isRunning) return
+            val totalLen = length + (prefix?.size ?: 0)
+            if (totalLen < MIN_NAL_SIZE) return
 
-            val buf: ByteBuffer = c.getInputBuffer(inputIndex) ?: return
-            buf.clear()
-            buf.put(nalUnit)
+            try {
+                var inputIndex = -1
+                for (attempt in 0 until 30) {
+                    inputIndex = c.dequeueInputBuffer(10_000L)
+                    if (inputIndex >= 0 || !isRunning) break
+                }
+                if (inputIndex < 0) {
+                    AirPlayDebugLog.log(TAG, "WARN: Dropped video frame (${totalLen}B) — no input buffer after 300ms")
+                    return
+                }
 
-            c.queueInputBuffer(inputIndex, 0, nalUnit.size, presentationTimeUs, flags)
+                val buf: ByteBuffer = c.getInputBuffer(inputIndex) ?: return
+                buf.clear()
+                if (prefix != null) {
+                    buf.put(prefix)
+                }
+                buf.put(nalUnit, offset, length)
 
-            drainOutputBuffers(c)
-        } catch (e: Exception) {
-            Log.e(TAG, "decode error: ${e.message}")
-            AirPlayDebugLog.log(TAG, "decode error: ${e.message}")
+                c.queueInputBuffer(inputIndex, 0, totalLen, presentationTimeUs, flags)
+            } catch (e: Exception) {
+                if (isRunning) {
+                    Log.e(TAG, "decode error: ${e.message}")
+                    AirPlayDebugLog.log(TAG, "decode error: ${e.message}")
+                }
+            }
         }
     }
 
     // ── Output drain ──────────────────────────────────────────────────────────
 
-    /**
-     * Releases available output buffers back to the Surface without blocking.
-     * Passing render=true tells MediaCodec to composite the frame onto the Surface.
-     */
-    private fun drainOutputBuffers(c: MediaCodec) {
-        val info = MediaCodec.BufferInfo()
-        while (true) {
-            val idx = c.dequeueOutputBuffer(info, 0L)
+    private fun runOutputDrainLoop() {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        } catch (_: Throwable) {}
+
+        while (isRunning) {
+            try {
+                synchronized(outputLock) {
+                    val c = codec ?: return
+                    if (!isRunning) return
+                    drainOutputBuffersLocked(c, timeoutUs = 8_000L)
+                }
+            } catch (e: Exception) {
+                if (isRunning) {
+                    Log.w(TAG, "drain error: ${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun drainOutputBuffersLocked(c: MediaCodec, timeoutUs: Long = 0L) {
+        val info = outputBufferInfo
+        var firstTimeout = timeoutUs
+        while (isRunning) {
+            val idx = c.dequeueOutputBuffer(info, firstTimeout)
+            firstTimeout = 0L
             when {
                 idx >= 0 -> {
                     c.releaseOutputBuffer(idx, true /* render */)
@@ -161,14 +245,13 @@ class VideoDecoder {
                         AirPlayService.onVideoSizeChanged?.invoke(w, h)
                     }
                 }
-                else -> break   // INFO_TRY_AGAIN_LATER or unknown — nothing ready
+                else -> break
             }
         }
     }
 
     companion object {
-        private const val INPUT_TIMEOUT_US = 50_000L   // 50 ms
-        private const val MAX_INPUT_BYTES  = 1920 * 1080 * 3 / 2
-        private const val MIN_NAL_SIZE     = 5         // 4-byte start code + type byte
+        private const val MAX_INPUT_BYTES  = 3840 * 2160 * 3 / 2
+        private const val MIN_NAL_SIZE     = 5
     }
 }
