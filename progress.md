@@ -16,30 +16,28 @@ Target: iPhone/Mac sees "FireTV-[Model]" in Screen Mirroring, connects, and the 
 | Phase | Description | Status |
 |-------|-------------|--------|
 | 1 | mDNS advertisement (`_airplay._tcp`) | ✅ Done |
-| 2 | AirPlay control channel: `/info`, HAP pair-setup, pair-verify, RTSP ANNOUNCE/SETUP/RECORD | 🔄 In progress |
-| 3 | RTP video pipeline: UDP receive → H.264 NALU → MediaCodec → Surface | 🟡 Scaffolded, not tested end-to-end |
+| 2 | AirPlay control channel: `/info`, HAP pair-setup, pair-verify, RTSP SETUP/RECORD | ✅ Done (iPhone + Mac) |
+| 3 | Mirroring video: TCP 7100 → AES-CTR → H.264/HEVC → MediaCodec → Surface | ✅ Done — 4K HEVC, ~60 fps measured on real Fire TV |
+| 4 | Audio (AAC-ELD/ALAC over UDP, AES-CBC) | ✅ Works |
+| 5 | AirPlay **video** mode (`/play` URL handoff, "instant fullscreen") | ⬜ Not started — see CHANGES.md Session 5 "What still needs to be done" |
 
 ---
 
-## Current State (last updated: 2026-04-24)
+## Current State (last updated: 2026-11-26)
 
-### What works (verified via proxy logs)
+Tested on a real Fire TV Stick 4K Max (AFTKA) with iPhone 16 Pro and MacBook Air. Full details: `CHANGES.md` → Session 5.
 
-- Device appears in macOS and iOS Screen Mirroring list ✅
-- `GET /info` → correct binary plist with `pk`, `features`, `deviceid` ✅
-- `POST /pair-setup` transient (32-byte Ed25519 key exchange) → correct 32-byte response ✅
-- `POST /pair-verify` raw M1 → M2 (144-byte signed X25519 response) ✅ — iPhone accepts it and proceeds
-- `POST /pair-setup` → `POST /pair-verify` → second `POST /pair-verify` sequence flows through ✅
+### What works (verified on device)
 
-### What's broken / under investigation
+- Device visible and connectable from iOS and macOS Screen Mirroring ✅
+- Mirroring stays up; YouTube/Chrome video plays inside the mirror (features bits 0/4 cleared) ✅
+- TV returns to "Ready for AirPlay" when the sender stops mirroring ✅
+- Audio re-SETUP no longer leaves a busy-looping thread ✅
 
-- **Second pair-verify closes without ANNOUNCE** — after the full sequence (pair-verify → pair-setup → pair-verify), connection closes. Root cause being diagnosed. Leading hypothesis: the Ed25519 signature in pair-verify M2 is not being accepted by the iPhone because `deviceId` in the signature still doesn't match what was advertised (e.g. `RtspHandler` was re-deriving it — fixed last session, needs re-test).
-- **RTSP ANNOUNCE / SETUP / RECORD** — not yet reached in any captured session
-- **RTP/video pipeline** — untested end-to-end
+### Known limitations
 
-### Last bug fixed
-
-All pair-verify signatures used `deviceId` (MAC address, e.g. `AA:BB:CC:DD:EE:FF`) as the "Accessory Pairing Identifier" in the Ed25519 signature message. The reference implementation (`ap2/pairing/hap.py`) uses `pairing_id` which is the `pi` UUID field (e.g. `aa5cb8df-7f14-4249-901a-5e748ce57a93`). Fixed — `HapPairing.pairingId` now returns `AirPlayUtils.generatePairingId(deviceId)` (the pi UUID) and all three signature sites use it. The `pi` field was also missing from the mDNS TXT record — added.
+- DRM apps (Netflix, Disney+, …) show black video while mirroring — iOS behaviour, not fixable on the receiver.
+- No AirPlay video mode: video plays at mirror quality instead of switching to fullscreen source playback.
 
 ---
 
@@ -81,7 +79,7 @@ Control-Salt / Control-Write-Encryption-Key
 
 ```
 deviceid=AA:BB:CC:DD:EE:FF   (must match /info and pair-verify signature)
-features=0x5A7FFFF7,0x1E
+features=0x5A7FFFE6,0x41E    (bits 0/4 AirPlay-video cleared on purpose)
 flags=0x4
 model=AppleTV6,2
 srcvers=366.0                 (was 220.68 — caused failures, fixed)
@@ -112,9 +110,7 @@ Android's built-in BC is stripped (no ChaCha20-Poly1305, no Ed25519, no X25519).
 
 ## Next Steps (priority order)
 
-1. **Re-test after `deviceId` consistency fix** — redeploy to emulator, run bridge, check if ANNOUNCE arrives after the second pair-verify
-2. **Handle binary plist `/info` response natively** — the proxy currently converts our XML plist to binary plist on the fly; the app should serve binary plist directly (use a plist library or hand-craft the binary format)
-3. **Test RTSP ANNOUNCE/SETUP/RECORD flow** — once pairing is accepted, verify SDP parsing, port negotiation, and session state
-4. **End-to-end video** — connect `RtpReceiver` → `NaluAssembler` → `VideoDecoder` with a real stream; verify AES-128 decryption from SDP key/IV
-5. **Test on real Fire Stick** (not just emulator) — ADB over Wi-Fi, check mDNS works over the LAN
-6. **Persistent key pair** — currently `HapPairing` generates a new Ed25519 key on every app start; iOS will show a "trust" prompt every time; persist the key to `SharedPreferences` or a keystore
+1. **AirPlay video mode** (`/fp-setup2`, `/play`, `/scrub`, `/rate`, `/playback-info`, `/stop` → ExoPlayer) — GitHub issue
+2. fps/resolution stats log in `MirroringVideoReceiver`
+3. Verify the 4K video plane is not scaled through the 1080p UI layer
+4. Persist the Ed25519 key across reinstalls (verify current behaviour first)

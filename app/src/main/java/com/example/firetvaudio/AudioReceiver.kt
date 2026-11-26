@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Process
 import android.util.Log
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -47,13 +48,25 @@ class AudioReceiver {
         private set
 
     @Volatile private var socket: DatagramSocket? = null
+    // Bumped on every start(); worker threads exit when their generation is stale.
+    // isRunning alone is not enough: stop()+start() flips it false→true before the
+    // old receive thread notices, leaving it spinning on its closed socket.
+    @Volatile private var generation = 0
     @Volatile private var session: RtspSessionState? = null
     @Volatile private var currentVolumeGain = 1.0f
     @Volatile private var eaesKey: ByteArray? = null
     @Volatile private var eiv: ByteArray? = null
+    @Volatile private var secretKeySpec: SecretKeySpec? = null
+    @Volatile private var ivSpec: IvParameterSpec? = null
+
+    private var lastAesKey: ByteArray? = null
+    private var lastShared: ByteArray? = null
+    private var lastIv: ByteArray? = null
+    private var lastCt: Int = -1
 
     private val audioQueue = ArrayBlockingQueue<ByteArray>(128)
     private val decoderLock = Any()
+    private val outputBufferInfo = MediaCodec.BufferInfo()
 
     private var codec: MediaCodec? = null
     private var audioTrack: AudioTrack? = null
@@ -77,13 +90,14 @@ class AudioReceiver {
         updateKeys(initialSession)
         resetBufferState()
         audioQueue.clear()
+        val gen = ++generation
         isRunning = true
 
         playbackThread = thread(name = "AirPlayAudioPlayback", isDaemon = true) {
-            runPlaybackLoop()
+            runPlaybackLoop(gen)
         }
         thread(name = "AirPlayAudioReceiver", isDaemon = true) {
-            runReceiveLoop()
+            runReceiveLoop(gen)
         }
         AirPlayDebugLog.log(TAG, "AudioReceiver started on UDP port ${Constants.AUDIO_PORT}")
     }
@@ -120,6 +134,12 @@ class AudioReceiver {
         }
         eaesKey = null
         eiv = null
+        secretKeySpec = null
+        ivSpec = null
+        lastAesKey = null
+        lastShared = null
+        lastIv = null
+        lastCt = -1
         resetBufferState()
         AirPlayDebugLog.log(TAG, "AudioReceiver stopped")
     }
@@ -146,18 +166,37 @@ class AudioReceiver {
         val shared = s.sharedSecret
         val iv = s.eiv
         if (aesKey != null && shared != null && iv != null && iv.size == 16) {
+            if (lastAesKey != null && lastShared != null && lastIv != null &&
+                lastAesKey.contentEquals(aesKey) &&
+                lastShared.contentEquals(shared) &&
+                lastIv.contentEquals(iv) &&
+                lastCt == s.audioCompressionType
+            ) {
+                return
+            }
             val digest = MessageDigest.getInstance("SHA-512")
             digest.update(aesKey)
             digest.update(shared)
-            eaesKey = digest.digest().copyOfRange(0, 16)
-            eiv = iv.copyOf()
+            val derived = digest.digest().copyOfRange(0, 16)
+            val ivCopy = iv.copyOf()
+            eaesKey = derived
+            eiv = ivCopy
+            secretKeySpec = SecretKeySpec(derived, "AES")
+            ivSpec = IvParameterSpec(ivCopy)
+            lastAesKey = aesKey.copyOf()
+            lastShared = shared.copyOf()
+            lastIv = ivCopy
+            lastCt = s.audioCompressionType
             AirPlayDebugLog.log(TAG, "Audio AES-CBC key derived (ct=${s.audioCompressionType})")
         }
     }
 
     private fun seqCmp(a: Int, b: Int): Int = (a - b).toShort().toInt()
 
-    private fun runReceiveLoop() {
+    private fun runReceiveLoop(gen: Int) {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        } catch (_: Throwable) {}
         val buf = ByteArray(8192)
         val cipher = try {
             Cipher.getInstance("AES/CBC/NoPadding")
@@ -175,7 +214,7 @@ class AudioReceiver {
             socket = sock
 
             val pkt = DatagramPacket(buf, buf.size)
-            while (isRunning) {
+            while (isRunning && gen == generation && !sock.isClosed) {
                 try {
                     sock.receive(pkt)
                     if (pkt.length <= 12) continue
@@ -183,11 +222,13 @@ class AudioReceiver {
                 } catch (_: java.net.SocketTimeoutException) {
                     // Normal timeout to check isRunning
                 } catch (e: Exception) {
+                    if (sock.isClosed || gen != generation) break
                     if (isRunning) {
                         Log.w(TAG, "Audio receive error: ${e.message}")
                     }
                 }
             }
+            if (!sock.isClosed && gen != generation) sock.close()
         } catch (e: Exception) {
             if (isRunning) {
                 Log.e(TAG, "Audio socket failed: ${e.message}", e)
@@ -247,15 +288,14 @@ class AudioReceiver {
             slot.isSilentMarker = true
             slot.payload = null
         } else {
-            val key = eaesKey
-            val iv = eiv
-            if (key != null && iv != null && cipher != null) {
+            val kSpec = secretKeySpec
+            val iSpec = ivSpec
+            if (kSpec != null && iSpec != null && cipher != null) {
                 val blockLen = (encLen / 16) * 16
                 if (blockLen > 0) {
                     try {
-                        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
-                        val decrypted = cipher.doFinal(payload, 0, blockLen)
-                        System.arraycopy(decrypted, 0, payload, 0, blockLen)
+                        cipher.init(Cipher.DECRYPT_MODE, kSpec, iSpec)
+                        cipher.doFinal(payload, 0, blockLen, payload, 0)
                     } catch (e: Exception) {
                         if (!loggedFirstRealFrame) {
                             AirPlayDebugLog.log(TAG, "Audio decrypt failed: ${e.message}")
@@ -315,10 +355,13 @@ class AudioReceiver {
         }
     }
 
-    private fun runPlaybackLoop() {
+    private fun runPlaybackLoop(gen: Int) {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        } catch (_: Throwable) {}
         var frameIndex = 0L
         try {
-            while (isRunning) {
+            while (isRunning && gen == generation) {
                 val au = try {
                     audioQueue.poll(100, TimeUnit.MILLISECONDS)
                 } catch (_: InterruptedException) {
@@ -393,7 +436,7 @@ class AudioReceiver {
                 .setSampleRate(sampleRate)
                 .setChannelMask(channelMask)
                 .build(),
-            minBuf * 4,
+            minBuf * 2,
             AudioTrack.MODE_STREAM,
             AudioManager.AUDIO_SESSION_ID_GENERATE
         )
@@ -419,7 +462,7 @@ class AudioReceiver {
 
     private fun drainDecoderLocked() {
         val mc = codec ?: return
-        val info = MediaCodec.BufferInfo()
+        val info = outputBufferInfo
         try {
             while (true) {
                 val outIdx = mc.dequeueOutputBuffer(info, 0)
@@ -427,10 +470,9 @@ class AudioReceiver {
                     outIdx >= 0 -> {
                         val outBuf = mc.getOutputBuffer(outIdx)
                         if (outBuf != null && info.size > 0) {
-                            val pcm = ByteArray(info.size)
                             outBuf.position(info.offset)
-                            outBuf.get(pcm)
-                            audioTrack?.write(pcm, 0, pcm.size)
+                            outBuf.limit(info.offset + info.size)
+                            audioTrack?.write(outBuf, info.size, AudioTrack.WRITE_BLOCKING)
                         }
                         mc.releaseOutputBuffer(outIdx, false)
                     }

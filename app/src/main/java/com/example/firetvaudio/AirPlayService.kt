@@ -80,6 +80,14 @@ class AirPlayService : Service() {
 
         startForeground(Constants.NOTIFICATION_ID, buildNotification("Initializing…"))
 
+        // Idempotent: MainActivity calls startForegroundService on every launch.
+        // A second AirPlayReceiver fails to bind port 7000 (EADDRINUSE) and
+        // re-registers mDNS while the first one keeps running orphaned.
+        if (::receiver.isInitialized) {
+            Log.d(TAG, "Receiver already running — ignoring duplicate start")
+            return START_STICKY
+        }
+
         receiver = AirPlayReceiver(this) { status, device ->
             statusCallback?.invoke(status, device)
             updateNotification(status)

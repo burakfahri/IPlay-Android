@@ -37,6 +37,12 @@ class MainActivity : ComponentActivity() {
     private val connectedDevice  = mutableStateOf<String?>(null)
     private val isStreaming      = mutableStateOf(false)
     private val videoAspectRatio = mutableStateOf(16f / 9f)
+    @Volatile private var surfaceViewRef: SurfaceView? = null
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,8 +53,15 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 connectionStatus.value = status
                 if (device != null) connectedDevice.value = device
-                isStreaming.value = status.startsWith("▶")
-                if (!isStreaming.value) {
+                if (status.startsWith("▶")) {
+                    isStreaming.value = true
+                } else if (
+                    status == "Session ended" ||
+                    status == "Ready for AirPlay" ||
+                    status.startsWith("Error") ||
+                    status.startsWith("Advertising")
+                ) {
+                    isStreaming.value = false
                     videoAspectRatio.value = 16f / 9f
                 }
             }
@@ -68,10 +81,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             FireTVAirPlayTheme {
                 AirPlayReceiverUI(
-                    status           = connectionStatus.value,
-                    connectedFrom    = connectedDevice.value,
-                    isStreaming      = isStreaming.value,
-                    videoAspectRatio = videoAspectRatio.value
+                    status             = connectionStatus.value,
+                    connectedFrom      = connectedDevice.value,
+                    isStreaming        = isStreaming.value,
+                    videoAspectRatio   = videoAspectRatio.value,
+                    onSurfaceViewReady = { sv -> surfaceViewRef = sv }
                 )
             }
         }
@@ -81,6 +95,7 @@ class MainActivity : ComponentActivity() {
         AirPlayService.statusCallback     = null
         AirPlayService.onVideoSizeChanged = null
         AirPlayService.videoSurface       = null
+        surfaceViewRef                    = null
         super.onDestroy()
     }
 }
@@ -99,7 +114,8 @@ fun AirPlayReceiverUI(
     status: String,
     connectedFrom: String?,
     isStreaming: Boolean = false,
-    videoAspectRatio: Float = 16f / 9f
+    videoAspectRatio: Float = 16f / 9f,
+    onSurfaceViewReady: (SurfaceView?) -> Unit = {}
 ) {
     val deviceName = remember { "FireTV-${Build.MODEL}".replace(" ", "-") }
 
@@ -131,6 +147,7 @@ fun AirPlayReceiverUI(
             AndroidView(
                 factory = { ctx ->
                     SurfaceView(ctx).also { sv ->
+                        onSurfaceViewReady(sv)
                         sv.holder.addCallback(object : SurfaceHolder.Callback {
                             override fun surfaceCreated(holder: SurfaceHolder) {
                                 AirPlayService.videoSurface = holder.surface

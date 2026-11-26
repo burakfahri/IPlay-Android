@@ -1,7 +1,10 @@
 package com.example.firetvaudio
 
 import android.media.MediaCodec
+import android.media.MediaFormat
+import android.os.Process
 import android.util.Log
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.InputStream
@@ -9,6 +12,8 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
@@ -64,6 +69,9 @@ class MirroringVideoReceiver {
 
     private fun acceptLoop(session: RtspSessionState, decoder: VideoDecoder) {
         try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        } catch (_: Throwable) {}
+        try {
             val server = ServerSocket().apply {
                 reuseAddress = true
                 bind(InetSocketAddress(session.serverVideoPort))
@@ -73,11 +81,20 @@ class MirroringVideoReceiver {
             while (isRunning) {
                 try {
                     val client = server.accept()
+                    val prev = activeClientSocket
+                    if (prev != null && prev !== client) {
+                        try { prev.close() } catch (_: Exception) {}
+                    }
                     activeClientSocket = client
                     val msg = "Mirroring client connected from ${client.inetAddress?.hostAddress}"
                     Log.i(TAG, msg)
                     AirPlayDebugLog.log(TAG, msg)
-                    handleClient(client, session, decoder)
+                    thread(name = "MirroringVideoClient", isDaemon = true) {
+                        try {
+                            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+                        } catch (_: Throwable) {}
+                        handleClient(client, currentSession ?: session, decoder)
+                    }
                 } catch (e: SocketException) {
                     if (isRunning) Log.e(TAG, "Accept socket error: ${e.message}")
                     break
@@ -101,29 +118,38 @@ class MirroringVideoReceiver {
         var lastPtsUs = 0L
         var cachedSpsPps: ByteArray? = null
         var videoPktCount = 0
+        var isHevc = false
+        var configWidth = 1920
+        var configHeight = 1080
 
         try {
-            val input = client.getInputStream()
+            try {
+                client.tcpNoDelay = true
+                client.receiveBufferSize = 512 * 1024
+            } catch (_: Exception) {}
+
+            val input = BufferedInputStream(client.getInputStream(), 65536)
+            val headerBuf = ByteArray(HEADER_SIZE)
 
             // First 8 bytes may be streamConnectionID (LE or BE) or the start of the 128-byte header
-            val first8 = readExactly(input, 8) ?: return
-            val first8Hex = first8.joinToString("") { "%02x".format(it) }
+            if (!readInto(input, headerBuf, 0, 8)) return
             val initialSession = currentSession ?: session
+            val first8 = headerBuf.copyOfRange(0, 8)
+            val first8Hex = first8.joinToString("") { "%02x".format(it) }
             val matchedScid = matchesStreamConnectionId(first8, initialSession.streamConnectionID)
             AirPlayDebugLog.log(TAG, "TCP 7100 first8=$first8Hex scid=${initialSession.streamConnectionID} matched=$matchedScid")
-            var header: ByteArray? = if (matchedScid) {
+            var hasHeader = if (matchedScid) {
                 Log.i(TAG, "Consumed 8-byte streamConnectionID preamble")
-                readExactly(input, HEADER_SIZE)
+                readInto(input, headerBuf, 0, HEADER_SIZE)
             } else {
-                val rest120 = readExactly(input, HEADER_SIZE - 8) ?: return
-                first8 + rest120
+                readInto(input, headerBuf, 8, HEADER_SIZE - 8)
             }
 
-            while (isRunning && header != null) {
+            while (isRunning && hasHeader) {
                 val activeSession = currentSession ?: session
-                val payloadSize = readIntLE(header, 0)
-                val payloadType = header[4].toInt() and 0xFF
-                val rawTimestamp = readLongLE(header, 8)
+                val payloadSize = readIntLE(headerBuf, 0)
+                val payloadType = headerBuf[4].toInt() and 0xFF
+                val rawTimestamp = readLongLE(headerBuf, 8)
 
                 if (payloadSize < 0 || payloadSize > MAX_PAYLOAD_BYTES) {
                     Log.w(TAG, "Invalid mirroring payloadSize=$payloadSize; closing stream")
@@ -140,22 +166,51 @@ class MirroringVideoReceiver {
                 when (payloadType) {
                     PAYLOAD_TYPE_CONFIG -> {
                         if (payload.isNotEmpty()) {
-                            Log.i(TAG, "Received avcC config (${payload.size}B)")
-                            AirPlayDebugLog.log(TAG, "Received avcC config (${payload.size}B)")
-                            cachedSpsPps = parseAndFeedAvcC(payload, decoder)
+                            val w = readFloatLE(headerBuf, 56).toInt().takeIf { it > 0 }
+                                ?: readFloatLE(headerBuf, 16).toInt().takeIf { it > 0 }
+                                ?: 1920
+                            val h = readFloatLE(headerBuf, 60).toInt().takeIf { it > 0 }
+                                ?: readFloatLE(headerBuf, 20).toInt().takeIf { it > 0 }
+                                ?: 1080
+                            configWidth = w
+                            configHeight = h
+
+                            val detectedHevc = payload.size >= 8 &&
+                                payload[4] == 0x68.toByte() &&
+                                payload[5] == 0x76.toByte() &&
+                                payload[6] == 0x63.toByte() &&
+                                payload[7] == 0x31.toByte()
+                            isHevc = detectedHevc
+                            val mime = if (isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+                            val codecName = if (isHevc) "HEVC" else "AVC"
+                            Log.i(TAG, "Received codec config (${payload.size}B, codec=$codecName, ${w}x$h)")
+                            AirPlayDebugLog.log(TAG, "Received codec config (${payload.size}B, codec=$codecName, ${w}x$h)")
+
+                            AirPlayService.onVideoSizeChanged?.invoke(w, h)
+                            ensureDecoderReady(decoder, w, h, mime)
+                            cachedSpsPps = if (isHevc) {
+                                parseAndFeedHvcC(payload, decoder)
+                            } else {
+                                parseAndFeedAvcC(payload, decoder)
+                            }
                         }
                     }
 
                     PAYLOAD_TYPE_VIDEO -> {
                         if (payload.isNotEmpty()) {
+                            if (!decoder.isRunning) {
+                                val mime = if (isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+                                ensureDecoderReady(decoder, configWidth, configHeight, mime)
+                            }
                             val decrypted = if (activeSession.decryptedAesKey != null) {
                                 if (!cipherInitialized) {
                                     cipherInitialized = true
-                                    val selected = selectCipherAndDecryptFirstPacket(payload, activeSession)
+                                    val selected = selectCipherAndDecryptFirstPacket(payload, activeSession, isHevc)
                                     streamCipher = selected.first
                                     selected.second
                                 } else {
-                                    streamCipher?.decrypt(payload) ?: payload
+                                    streamCipher?.decryptInPlace(payload)
+                                    payload
                                 }
                             } else {
                                 payload
@@ -169,7 +224,7 @@ class MirroringVideoReceiver {
                             if (rawTimestamp == Long.MIN_VALUE) Log.v(TAG, "ts=$rawTimestamp")
 
                             videoPktCount++
-                            feedAvccNals(decrypted, ptsUs, decoder, cachedSpsPps, videoPktCount)
+                            feedAvccNals(decrypted, ptsUs, decoder, cachedSpsPps, videoPktCount, isHevc)
                         }
                     }
 
@@ -178,14 +233,17 @@ class MirroringVideoReceiver {
                     }
                 }
 
-                header = readExactly(input, HEADER_SIZE)
+                hasHeader = readInto(input, headerBuf, 0, HEADER_SIZE)
             }
         } catch (e: EOFException) {
-            Log.d(TAG, "Mirroring stream EOF")
+            Log.i(TAG, "Mirroring stream EOF after $videoPktCount video packets")
+            AirPlayDebugLog.log(TAG, "Mirroring stream EOF after $videoPktCount video packets")
         } catch (e: SocketException) {
-            if (isRunning) Log.d(TAG, "Mirroring stream socket closed: ${e.message}")
+            Log.i(TAG, "Mirroring stream socket closed after $videoPktCount packets: ${e.message}")
+            AirPlayDebugLog.log(TAG, "Mirroring stream socket closed after $videoPktCount packets: ${e.message}")
         } catch (e: Exception) {
-            if (isRunning) Log.e(TAG, "Mirroring stream error: ${e.message}", e)
+            Log.e(TAG, "Mirroring stream error after $videoPktCount packets: ${e.message}", e)
+            AirPlayDebugLog.log(TAG, "Mirroring stream error after $videoPktCount packets: $e")
         } finally {
             try { client.close() } catch (_: Exception) {}
             if (activeClientSocket === client) {
@@ -194,11 +252,37 @@ class MirroringVideoReceiver {
         }
     }
 
+    private fun ensureDecoderReady(
+        decoder: VideoDecoder,
+        width: Int,
+        height: Int,
+        mimeType: String
+    ): Boolean {
+        var surface = AirPlayService.videoSurface
+        var waited = 0
+        while (surface == null && isRunning && waited < 50) {
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                break
+            }
+            surface = AirPlayService.videoSurface
+            waited++
+        }
+        val validSurface = surface ?: return false
+        if (!decoder.isRunning || decoder.currentMimeType != mimeType || decoder.configuredSurface !== validSurface) {
+            decoder.configure(validSurface, width.coerceAtLeast(64), height.coerceAtLeast(64), mimeType)
+            decoder.start()
+        }
+        return decoder.isRunning
+    }
+
     // ── Smart Key Auto-Selector ───────────────────────────────────────────────
 
     private fun selectCipherAndDecryptFirstPacket(
         firstPayload: ByteArray,
-        session: RtspSessionState
+        session: RtspSessionState,
+        isHevc: Boolean = false
     ): Pair<AesCtrCipher?, ByteArray> {
         val eaesBase = session.decryptedAesKey ?: return null to firstPayload
         val scidStr = java.lang.Long.toUnsignedString(session.streamConnectionID)
@@ -225,8 +309,10 @@ class MirroringVideoReceiver {
             try {
                 val cipher = AesCtrCipher(keyIv.first, keyIv.second)
                 val dec = cipher.decrypt(firstPayload)
-                if (looksLikeAvccPacket(dec)) {
-                    val firstNalType = if (dec.size > 4) dec[4].toInt() and 0x1F else -1
+                if (looksLikeAvccPacket(dec, isHevc)) {
+                    val firstNalType = if (dec.size > 4) {
+                        if (isHevc) (dec[4].toInt() ushr 1) and 0x3F else dec[4].toInt() and 0x1F
+                    } else -1
                     val msg = "Smart key selector locked onto candidate ${idx + 1} (nalType=$firstNalType, size=${dec.size})"
                     Log.i(TAG, msg)
                     AirPlayDebugLog.log(TAG, msg)
@@ -248,28 +334,42 @@ class MirroringVideoReceiver {
     }
 
     /**
-     * Byte-exact continuous AES-128-CTR cipher backed by AES/ECB/NoPadding.
-     * Avoids BouncyCastle JCE Cipher.update() holding back partial 16-byte blocks.
+     * Byte-exact continuous AES-128-CTR cipher backed by batched AES/ECB/NoPadding.
+     * Encrypts 256 counter blocks (4 KB) per JCE call and XORs in-place.
      */
     private class AesCtrCipher(key: ByteArray, iv: ByteArray) {
         private val ecb = Cipher.getInstance("AES/ECB/NoPadding").apply {
             init(Cipher.ENCRYPT_MODE, SecretKeySpec(key.copyOf(16), "AES"))
         }
         private val counter = iv.copyOf(16)
-        private var keystream = ByteArray(16)
-        private var ksPos = 16
+        private val counterBatch = ByteArray(BATCH_BYTES)
+        private val keystreamBatch = ByteArray(BATCH_BYTES)
+        private var ksPos = BATCH_BYTES
 
         fun decrypt(input: ByteArray): ByteArray {
-            val out = ByteArray(input.size)
-            for (i in input.indices) {
-                if (ksPos >= 16) {
-                    keystream = ecb.doFinal(counter)
-                    incrementCounter()
-                    ksPos = 0
-                }
-                out[i] = (input[i].toInt() xor keystream[ksPos++].toInt()).toByte()
-            }
+            val out = input.copyOf()
+            decryptInPlace(out, out.size)
             return out
+        }
+
+        fun decryptInPlace(buf: ByteArray, length: Int = buf.size) {
+            for (i in 0 until length) {
+                if (ksPos >= BATCH_BYTES) {
+                    refillKeystream()
+                }
+                buf[i] = (buf[i].toInt() xor keystreamBatch[ksPos++].toInt()).toByte()
+            }
+        }
+
+        private fun refillKeystream() {
+            var pos = 0
+            for (b in 0 until BATCH_BLOCKS) {
+                System.arraycopy(counter, 0, counterBatch, pos, 16)
+                pos += 16
+                incrementCounter()
+            }
+            ecb.doFinal(counterBatch, 0, BATCH_BYTES, keystreamBatch, 0)
+            ksPos = 0
         }
 
         private fun incrementCounter() {
@@ -279,6 +379,11 @@ class MirroringVideoReceiver {
                 if (next < 256) break
             }
         }
+
+        companion object {
+            private const val BATCH_BLOCKS = 256
+            private const val BATCH_BYTES = BATCH_BLOCKS * 16
+        }
     }
 
     private fun deriveStreamKeyIv(scidStr: String, eaes: ByteArray): Pair<ByteArray, ByteArray> {
@@ -287,7 +392,7 @@ class MirroringVideoReceiver {
         return key to iv
     }
 
-    private fun looksLikeAvccPacket(dec: ByteArray): Boolean {
+    private fun looksLikeAvccPacket(dec: ByteArray, isHevc: Boolean = false): Boolean {
         if (dec.size < 5) return false
         val nalLen = ((dec[0].toInt() and 0xFF) shl 24) or
             ((dec[1].toInt() and 0xFF) shl 16) or
@@ -295,7 +400,13 @@ class MirroringVideoReceiver {
             (dec[3].toInt() and 0xFF)
         if (nalLen !in 1..(dec.size - 4)) return false
         val nalHeader = dec[4].toInt()
-        return (nalHeader and 0x80) == 0 && (nalHeader and 0x1F) in 1..23
+        if ((nalHeader and 0x80) != 0) return false
+        return if (isHevc) {
+            val nalType = (nalHeader ushr 1) and 0x3F
+            nalType in 0..40
+        } else {
+            (nalHeader and 0x1F) in 1..23
+        }
     }
 
     private fun sha512(data: ByteArray): ByteArray =
@@ -343,60 +454,139 @@ class MirroringVideoReceiver {
         return null
     }
 
+    private fun parseAndFeedHvcC(hvcc: ByteArray, decoder: VideoDecoder): ByteArray? {
+        // Locate VPS marker 0xa0 0x00 0x01 0x00 inside AirPlay hvc1 config payload
+        var ptr = -1
+        for (i in 0..(hvcc.size - 6)) {
+            if (hvcc[i] == 0xa0.toByte() &&
+                hvcc[i + 1] == 0x00.toByte() &&
+                hvcc[i + 2] == 0x01.toByte() &&
+                hvcc[i + 3] == 0x00.toByte()
+            ) {
+                ptr = i
+                break
+            }
+        }
+        if (ptr < 0) {
+            AirPlayDebugLog.log(TAG, "HEVC hvc1 config missing VPS marker (len=${hvcc.size})")
+            return null
+        }
+
+        val out = ByteArrayOutputStream()
+        val expectedTypes = byteArrayOf(0xa0.toByte(), 0xa1.toByte(), 0xa2.toByte())
+        for (marker in expectedTypes) {
+            if (ptr + 5 > hvcc.size ||
+                hvcc[ptr] != marker ||
+                hvcc[ptr + 1] != 0x00.toByte() ||
+                hvcc[ptr + 2] != 0x01.toByte()
+            ) {
+                AirPlayDebugLog.log(TAG, "HEVC hvc1 config unexpected marker at $ptr")
+                return null
+            }
+            val nalLen = ((hvcc[ptr + 3].toInt() and 0xFF) shl 8) or (hvcc[ptr + 4].toInt() and 0xFF)
+            ptr += 5
+            if (nalLen <= 0 || ptr + nalLen > hvcc.size) {
+                AirPlayDebugLog.log(TAG, "HEVC hvc1 config invalid NAL len=$nalLen at $ptr")
+                return null
+            }
+            out.write(ANNEX_B_START_CODE)
+            out.write(hvcc, ptr, nalLen)
+            ptr += nalLen
+        }
+
+        val csd = out.toByteArray()
+        if (csd.isNotEmpty()) {
+            decoder.decode(csd, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
+            return csd
+        }
+        return null
+    }
+
     private fun feedAvccNals(
         data: ByteArray,
         ptsUs: Long,
         decoder: VideoDecoder,
         cachedSpsPps: ByteArray?,
-        pktNum: Int
+        pktNum: Int,
+        isHevc: Boolean = false
     ) {
-        val frameOut = ByteArrayOutputStream(data.size + (cachedSpsPps?.size ?: 0))
-        val nalTypes = mutableListOf<Int>()
+        // Pass 1: validate full packet NAL framing & forbidden_zero_bit before mutating or decoding
+        var checkOff = 0
+        while (checkOff + 4 <= data.size) {
+            val nalLen = ((data[checkOff].toInt() and 0xFF) shl 24) or
+                ((data[checkOff + 1].toInt() and 0xFF) shl 16) or
+                ((data[checkOff + 2].toInt() and 0xFF) shl 8) or
+                (data[checkOff + 3].toInt() and 0xFF)
+            if (nalLen <= 0 || checkOff + 4 + nalLen > data.size || (data[checkOff + 4].toInt() and 0x80) != 0) {
+                if (pktNum <= 10) {
+                    AirPlayDebugLog.log(TAG, "WARN pkt #$pktNum invalid NAL framing at off=$checkOff nalLen=$nalLen total=${data.size}; dropping")
+                }
+                return
+            }
+            checkOff += 4 + nalLen
+        }
+        if (checkOff != data.size || checkOff == 0) {
+            if (pktNum <= 10) {
+                AirPlayDebugLog.log(TAG, "WARN pkt #$pktNum trailing bytes ($checkOff != ${data.size}); dropping")
+            }
+            return
+        }
+
+        // Pass 2: convert 4-byte AVCC/HVCC length prefixes to Annex-B start codes in-place
+        val nalTypes = if (pktNum <= 5) mutableListOf<Int>() else null
         var hasIdr = false
         var offset = 0
-
         while (offset + 4 <= data.size) {
             val nalLen = ((data[offset].toInt() and 0xFF) shl 24) or
                 ((data[offset + 1].toInt() and 0xFF) shl 16) or
                 ((data[offset + 2].toInt() and 0xFF) shl 8) or
                 (data[offset + 3].toInt() and 0xFF)
-            offset += 4
-            if (nalLen <= 0 || offset + nalLen > data.size) {
-                if (pktNum <= 5) {
-                    AirPlayDebugLog.log(TAG, "pkt #$pktNum AVCC stop at off=$offset nalLen=$nalLen total=${data.size}")
-                }
-                break
+
+            val nalType = if (isHevc) {
+                (data[offset + 4].toInt() ushr 1) and 0x3F
+            } else {
+                data[offset + 4].toInt() and 0x1F
+            }
+            nalTypes?.add(nalType)
+            if (if (isHevc) nalType in 16..21 else nalType == 5) {
+                hasIdr = true
             }
 
-            val nalType = data[offset].toInt() and 0x1F
-            nalTypes.add(nalType)
-            if (nalType == 5) hasIdr = true
-
-            frameOut.write(ANNEX_B_START_CODE)
-            frameOut.write(data, offset, nalLen)
-            offset += nalLen
+            data[offset] = 0x00
+            data[offset + 1] = 0x00
+            data[offset + 2] = 0x00
+            data[offset + 3] = 0x01
+            offset += 4 + nalLen
         }
 
         if (pktNum <= 5) {
             AirPlayDebugLog.log(TAG, "pkt #$pktNum size=${data.size} nals=$nalTypes")
         }
 
-        val nalsBytes = frameOut.toByteArray()
-        if (nalsBytes.isEmpty()) return
-
-        val accessUnit = if (hasIdr && cachedSpsPps != null) {
-            cachedSpsPps + nalsBytes
-        } else {
-            nalsBytes
-        }
-        decoder.decode(accessUnit, ptsUs, 0)
+        decoder.decode(data, 0, offset, ptsUs, 0, if (hasIdr) cachedSpsPps else null)
     }
+
+    private fun readFloatLE(b: ByteArray, off: Int): Float =
+        ByteBuffer.wrap(b, off, 4).order(ByteOrder.LITTLE_ENDIAN).float
 
     // ── Binary Helpers ────────────────────────────────────────────────────────
 
     private fun matchesStreamConnectionId(bytes: ByteArray, scid: Long): Boolean {
         if (scid == 0L || bytes.size != 8) return false
         return readLongLE(bytes, 0) == scid || readLongBE(bytes, 0) == scid
+    }
+
+    private fun readInto(input: InputStream, buf: ByteArray, startOffset: Int, count: Int): Boolean {
+        var offset = startOffset
+        val end = startOffset + count
+        while (offset < end) {
+            val n = input.read(buf, offset, end - offset)
+            if (n < 0) {
+                return if (offset == startOffset) false else throw EOFException("Unexpected EOF after ${offset - startOffset}/$count bytes")
+            }
+            offset += n
+        }
+        return true
     }
 
     private fun readExactly(input: InputStream, count: Int): ByteArray? {

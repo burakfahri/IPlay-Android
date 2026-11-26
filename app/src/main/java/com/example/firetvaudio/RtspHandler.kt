@@ -200,6 +200,7 @@ class RtspHandler(
             val eiv = plist["eiv"] as? ByteArray
             val timingPort = (plist["timingPort"] as? Number)?.toInt() ?: 0
             val streams = plist["streams"] as? List<*>
+            val clientName = (plist["name"] as? String)?.takeIf { it.isNotBlank() } ?: current.clientName
             val decKey = ekey?.let { fairPlay.decrypt(it) }
             val setupLog = "SETUP keys=${plist.keys} ekey=${ekey?.size ?: 0}B eiv=${eiv?.size ?: 0}B decKey=${decKey != null} timingPort=$timingPort streams=$streams"
             Log.i(TAG, setupLog)
@@ -218,10 +219,11 @@ class RtspHandler(
                     eiv                = eiv ?: current.eiv,
                     decryptedAesKey    = decKey ?: current.decryptedAesKey,
                     sharedSecret       = hapPairing.lastSharedSecret ?: current.sharedSecret,
-                    clientTimingPort   = if (timingPort > 0) timingPort else current.clientTimingPort
+                    clientTimingPort   = if (timingPort > 0) timingPort else current.clientTimingPort,
+                    clientName         = clientName
                 )
                 onSessionUpdated(session!!)
-                onStatusChange("AirPlay 2 SETUP — sending stream config", req.clientIp.ifBlank { null })
+                onStatusChange("AirPlay 2 SETUP — sending stream config", clientName.ifBlank { req.clientIp.ifBlank { null } })
                 val plistBody = BinaryPlist.buildPhase1SetupResponse(
                     eventPort  = Constants.EVENT_PORT,
                     timingPort = Constants.TIMING_PORT
@@ -288,11 +290,12 @@ class RtspHandler(
                     sharedSecret         = hapPairing.lastSharedSecret ?: current.sharedSecret,
                     clientTimingPort     = if (timingPort > 0) timingPort else current.clientTimingPort,
                     audioCompressionType = audioCt,
-                    audioActive          = hasAudioStream
+                    audioActive          = hasAudioStream,
+                    clientName           = clientName
                 )
                 onSessionUpdated(session!!)
                 if (!alreadyRecording) {
-                    onStatusChange("Transport negotiated — AirPlay 2 SETUP phase-2", req.clientIp.ifBlank { null })
+                    onStatusChange("Transport negotiated — AirPlay 2 SETUP phase-2", clientName.ifBlank { req.clientIp.ifBlank { null } })
                 }
                 val plistBody = BinaryPlist.buildPhase2SetupResponse(streams = responseStreams)
                 Log.i(TAG, "SETUP phase-2 (scid=$scid, streams=$responseStreams) → ${plistBody.size}B")
@@ -333,7 +336,7 @@ class RtspHandler(
     private fun handleRecord(req: RtspRequest): RtspResponse {
         val current = session ?: RtspSessionState(clientIp = req.clientIp)
         session     = current.copy(phase = RtspSessionState.Phase.RECORDING)
-        onStatusChange("▶ Streaming started", req.clientIp.ifBlank { null })
+        onStatusChange("▶ Streaming started", current.clientName.ifBlank { req.clientIp.ifBlank { null } })
         onSessionReady(session!!)
         return RtspResponse.ok(
             req.protocol, req.cseq,
@@ -372,6 +375,20 @@ class RtspHandler(
         }
         session = null
         return RtspResponse.ok(req.protocol, req.cseq)
+    }
+
+    /**
+     * Called by the control server when this connection's socket closes.
+     * iOS often ends mirroring by dropping the control connection without a
+     * full TEARDOWN; without this the last video frame stays frozen on screen.
+     */
+    fun connectionClosed(clientIp: String) {
+        session?.let { s ->
+            AirPlayDebugLog.log(TAG, "Control connection closed with live session ${s.sessionId}; ending it")
+            onStatusChange("Session ended", clientIp.ifBlank { null })
+            onSessionEnded(s.copy(phase = RtspSessionState.Phase.TORN_DOWN))
+        }
+        session = null
     }
 
     private fun handleFlushPause(req: RtspRequest): RtspResponse = RtspResponse.ok(

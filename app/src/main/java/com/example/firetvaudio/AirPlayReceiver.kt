@@ -1,6 +1,7 @@
 package com.example.firetvaudio
 
 import android.content.Context
+import android.content.Intent
 import android.util.Log
 import android.view.Surface
 
@@ -44,7 +45,14 @@ class AirPlayReceiver(
     private val controlServer     = AirPlayControlServer(
         port             = Constants.HTTP_PORT,
         hapPairing       = hapPairing,
-        onStatusChange   = onStatusChange,
+        onStatusChange   = { status, clientIp ->
+            val streamingActive = activeSession?.phase == RtspSessionState.Phase.RECORDING || videoDecoder.isRunning
+            if (streamingActive && !status.startsWith("▶") && status != "Session ended" && status != "Ready for AirPlay") {
+                Log.d(TAG, "Ignoring background status '$status' while stream is active")
+            } else {
+                onStatusChange(status, clientIp)
+            }
+        },
         onSessionReady   = { session -> onSessionReady(session) },
         onSessionEnded   = { session -> onSessionEnded(session) },
         onSessionUpdated = { session -> onSessionUpdated(session) },
@@ -88,7 +96,7 @@ class AirPlayReceiver(
             isRunning = true
             val ip = mDNS.getLocalIPAddress()
             Log.d(TAG, "Control server started → $ip:${Constants.HTTP_PORT}")
-            onStatusChange("Waiting for MacBook…", null)
+            onStatusChange("Ready for AirPlay", null)
         } catch (e: Exception) {
             Log.e(TAG, "Control server failed to start: ${e.message}")
             onStatusChange("Error: Server failed (${e.message})", null)
@@ -127,6 +135,8 @@ class AirPlayReceiver(
         if (surface != null && !videoDecoder.isRunning) {
             videoDecoder.configure(surface, w, h)
             videoDecoder.start()
+        } else if (surface == null) {
+            bringActivityToFront()
         }
         mirroringReceiver.start(session, videoDecoder)
         if (session.audioActive) {
@@ -154,24 +164,51 @@ class AirPlayReceiver(
         val w = session.sdpInfo?.videoWidth  ?: SdpParser.DEFAULT_WIDTH
         val h = session.sdpInfo?.videoHeight ?: SdpParser.DEFAULT_HEIGHT
         val surface = AirPlayService.videoSurface
+        val displayClient = session.clientName.ifBlank { session.clientIp.ifBlank { null } }
         if (surface != null) {
-            onStatusChange("▶ Streaming ${w}×$h", session.clientIp.ifBlank { null })
+            onStatusChange("▶ Streaming ${w}×$h", displayClient)
         } else {
-            Log.w(TAG, "No surface available yet — waiting for Surface")
-            onStatusChange("▶ Streaming (waiting for display surface)", session.clientIp.ifBlank { null })
+            Log.w(TAG, "No surface available yet — bringing MainActivity to front")
+            onStatusChange("▶ Streaming (waiting for display surface)", displayClient)
+            bringActivityToFront()
             AirPlayService.onSurfaceAvailable = { newSurface ->
                 if (activeSession != null && !videoDecoder.isRunning) {
                     videoDecoder.configure(newSurface, w, h)
                     videoDecoder.start()
-                    onStatusChange("▶ Streaming ${w}×$h", session.clientIp.ifBlank { null })
+                    onStatusChange("▶ Streaming ${w}×$h", displayClient)
                 }
             }
         }
     }
 
+    private fun bringActivityToFront() {
+        try {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+            }
+            context.startActivity(intent)
+            AirPlayDebugLog.log(TAG, "Brought MainActivity to foreground for incoming AirPlay stream")
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not bring MainActivity to front: ${e.message}")
+            AirPlayDebugLog.log(TAG, "bringActivityToFront failed: ${e.message}")
+        }
+    }
+
     /** Called by [AirPlayControlServer] when RTSP TEARDOWN is received. */
     private fun onSessionEnded(session: RtspSessionState) {
+        val current = activeSession
+        if (current != null && current.sessionId != session.sessionId) {
+            // A stale connection closing must not tear down a newer session.
+            AirPlayDebugLog.log(TAG, "Ignoring end of stale session ${session.sessionId} (active=${current.sessionId})")
+            return
+        }
         Log.d(TAG, "Session ended: ${session.sessionId}")
+        AirPlayDebugLog.log(TAG, "Session ended: ${session.sessionId}")
         AirPlayService.onSurfaceAvailable = null
         activeSession = null
         sideChannels.stopClientTimingSync()
@@ -179,7 +216,7 @@ class AirPlayReceiver(
         audioReceiver.stop()
         rtpReceiver.stop()
         videoDecoder.stop()
-        onStatusChange("Waiting for MacBook…", null)
+        onStatusChange("Ready for AirPlay", null)
     }
 
     // ── Accessors ──────────────────────────────────────────────────────────────

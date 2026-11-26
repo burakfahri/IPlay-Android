@@ -49,7 +49,7 @@ mDNSService (_airplay._tcp, port 7000)
 
 ChaCha20-Poly1305 nonces: fixed 8-byte ASCII padded to 12 bytes — `PS-Msg05`, `PS-Msg06`, `PV-Msg02`, `PV-Msg03`.
 
-**mDNS TXT record** — all required for macOS to show the device: `deviceid`, `features=0x5A7FFFF7,0x1E`, `flags=0x4`, `model=AppleTV6,2`, `srcvers=366.0`, `vv=2`, `pk=<64 hex chars Ed25519 pub>`.
+**mDNS TXT record** — all required for macOS to show the device: `deviceid`, `features=0x5A7FFFE6,0x41E` (bits 0/4 = AirPlay video deliberately cleared — setting them makes iOS hand video off to the unimplemented /play protocol and drop the session), `flags=0x4`, `model=AppleTV6,2`, `srcvers=366.0`, `vv=2`, `pk=<64 hex chars Ed25519 pub>`.
 
 **BouncyCastle**: Android's built-in BC is stripped. `AirPlayService.installBouncyCastle()` replaces it with `bcprov-jdk15on:1.70` at startup — must run before any `HapPairing` instantiation.
 

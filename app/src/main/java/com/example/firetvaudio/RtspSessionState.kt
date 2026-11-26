@@ -49,7 +49,8 @@ data class RtspSessionState(
     val sharedSecret: ByteArray? = null,
     val clientTimingPort: Int = 0,
     val audioCompressionType: Int = 8,
-    val audioActive: Boolean = false
+    val audioActive: Boolean = false,
+    val clientName: String = ""
 
 ) {
     // ── Phase enum ────────────────────────────────────────────────────────────
