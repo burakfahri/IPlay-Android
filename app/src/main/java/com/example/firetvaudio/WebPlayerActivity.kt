@@ -118,19 +118,21 @@ class WebPlayerActivity : Activity() {
         }
         cm.flush()
 
-        val storage = p.optJSONObject("localStorage")
+        val local = p.optJSONObject("localStorage")
+        val session = p.optJSONObject("sessionStorage")
         val origin = p.optString("origin").ifEmpty { android.net.Uri.parse(url).let { "${it.scheme}://${it.host}" } }
-        log("open $origin… cookies=$n localStorage=${storage?.length() ?: 0} ua=${p.optString("userAgent").isNotBlank()}")
-        if (storage == null || storage.length() == 0) { web.loadUrl(url); return }
+        log("open $origin… cookies=$n localStorage=${local?.length() ?: 0} sessionStorage=${session?.length() ?: 0} ua=${p.optString("userAgent").isNotBlank()}")
+        if ((local?.length() ?: 0) == 0 && (session?.length() ?: 0) == 0) { web.loadUrl(url); return }
 
-        // Blank page on the site's origin: writes localStorage there, then goes to the real URL.
+        // Blank page on the site's origin: writes web storage there, then goes to the real URL.
+        val q = org.json.JSONObject::quote
         val script = StringBuilder("<script>try{")
-        for (k in storage.keys()) {
-            script.append("localStorage.setItem(").append(org.json.JSONObject.quote(k)).append(',')
-                .append(org.json.JSONObject.quote(storage.optString(k))).append(");")
+        for ((name, store) in listOf("localStorage" to local, "sessionStorage" to session)) {
+            store ?: continue
+            for (k in store.keys()) script.append(name).append(".setItem(").append(q(k)).append(',')
+                .append(q(store.optString(k))).append(");")
         }
-        script.append("}catch(e){console.log('localStorage: '+e)}location.replace(")
-            .append(org.json.JSONObject.quote(url)).append(");</script>")
+        script.append("}catch(e){console.log('storage: '+e)}location.replace(").append(q(url)).append(");</script>")
         web.loadDataWithBaseURL("$origin/", script.toString(), "text/html", "utf-8", null)
     }
 

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Send Tab to Fire TV",
+  "version": "1.0.0",
+  "description": "Opens the current tab on the Fire TV receiver with the same login, so DRM streams play on the TV itself.",
+  "permissions": ["cookies", "activeTab", "scripting", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "action": {
+    "default_title": "Send tab to Fire TV",
+    "default_popup": "popup.html"
+  }
+}
