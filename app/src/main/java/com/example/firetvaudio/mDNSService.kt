@@ -85,6 +85,9 @@ class mDNSService(private val context: Context) {
         }
     }
 
+    /** Withdraw the record while the device sleeps (Wi-Fi suspended); re-announce on wake. */
+    fun setAsleep(asleep: Boolean) { responder?.setPaused(asleep) }
+
     fun stopAdvertising() {
         responder?.stop()
         responder = null

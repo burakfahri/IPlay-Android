@@ -67,7 +67,22 @@ class AirPlayService : Service() {
         createNotificationChannel()
         setupVideoMode()
         setupWebOpen()
+        registerReceiver(screenReceiver, android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON)
+        })
         Log.d(TAG, "Service created")
+    }
+
+    /**
+     * The Fire TV sleeps when the TV sends HDMI-CEC <Standby>, and its Wi-Fi goes with it.
+     * Withdraw the mDNS record then, so the iPhone doesn't list a TV it can't reach.
+     */
+    private val screenReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: Intent) {
+            val asleep = i.action == Intent.ACTION_SCREEN_OFF
+            AirPlayDebugLog.log(TAG, "screen ${if (asleep) "off" else "on"}")
+            if (::receiver.isInitialized) receiver.setAsleep(asleep)
+        }
     }
 
     /**
@@ -148,6 +163,7 @@ class AirPlayService : Service() {
     override fun onDestroy() {
         Log.d(TAG, "onDestroy — stopping receiver")
         job?.cancel()
+        try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         if (::receiver.isInitialized) receiver.stop()
         AirPlayVideo.stop("service destroyed")
         AirPlayVideo.player = null

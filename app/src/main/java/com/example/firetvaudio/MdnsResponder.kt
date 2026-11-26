@@ -42,6 +42,9 @@ class MdnsResponder(
     @Volatile private var nPackets = 0; @Volatile private var nQueries = 0
     @Volatile private var nOurs = 0; @Volatile private var nAnswered = 0
     @Volatile private var lastQuestions = ""
+    @Volatile private var paused = false
+    @Volatile private var restartBurst = false
+    private var announcer: Thread? = null
 
     private fun records(ttlScale: Int = 1): MdnsPacket.Records = MdnsPacket.Records(
         instance = instance, serviceType = Constants.SERVICE_TYPE, host = hostLabel,
@@ -80,20 +83,47 @@ class MdnsResponder(
         socket = s
         log("started: \"$instance\" host=$hostLabel.local ip=${ipv4()} port=$port if=${ifc?.name}")
 
-        thread(name = "mDNS-announce", isDaemon = true) {
+        announcer = thread(name = "mDNS-announce", isDaemon = true) {
             // RFC 6762 §8.3: announce at least twice, one second apart; then keep it fresh.
             var n = 0
             while (running) {
-                send(MdnsPacket.buildResponse(records(), id = 0), multicast = true)
-                n++
+                if (restartBurst) { restartBurst = false; n = 0 }
+                if (!paused) {
+                    send(MdnsPacket.buildResponse(records(), id = 0), multicast = true)
+                    n++
+                }
                 if (n % 20 == 3) {   // every ~5 min
                     log("stats: packets=$nPackets queries=$nQueries forUs=$nOurs answered=$nAnswered last=[$lastQuestions]")
                     nPackets = 0; nQueries = 0; nOurs = 0; nAnswered = 0
                 }
-                try { Thread.sleep(if (n < 3) 1000 else announceEveryMs) } catch (_: InterruptedException) { break }
+                // Interrupted by setPaused(false) to start a fresh burst right away.
+                try { Thread.sleep(if (n < 3 && !paused) 1000 else announceEveryMs) } catch (_: InterruptedException) {}
             }
         }
         receiveLoop(s)
+    }
+
+    /**
+     * While the Fire TV sleeps (e.g. the TV sent HDMI-CEC <Standby>) its Wi-Fi is suspended,
+     * so a sender that still has our record cached lists the TV but can't connect. On pause
+     * we send a goodbye so senders drop it; on resume we announce again straight away.
+     */
+    fun setPaused(p: Boolean) {
+        if (paused == p) return
+        paused = p
+        log(if (p) "paused (device asleep): goodbye sent" else "resumed (device awake): announcing")
+        if (p) {
+            val s = socket ?: return
+            thread(name = "mDNS-goodbye", isDaemon = true) {
+                try {
+                    s.send(ByteBuffer.wrap(MdnsPacket.buildResponse(records(ttlScale = 0), id = 0)),
+                        InetSocketAddress(group, MdnsPacket.PORT))
+                } catch (_: Exception) {}
+            }
+        } else {
+            restartBurst = true
+            announcer?.interrupt()
+        }
     }
 
     fun stop() {
@@ -123,6 +153,7 @@ class MdnsResponder(
             buf.flip()
             val q = MdnsPacket.parseQuery(ByteArray(buf.remaining()).also { buf.get(it) }) ?: continue
             nQueries++
+            if (paused) continue
             val recs = records()
             if (!q.questions.any { recs.answers(it) }) continue
             nOurs++

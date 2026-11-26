@@ -118,6 +118,9 @@ class AirPlayReceiver(
         Log.d(TAG, "All services stopped")
     }
 
+    /** Called on screen off/on; see [MdnsResponder.setPaused]. */
+    fun setAsleep(asleep: Boolean) = mDNS.setAsleep(asleep)
+
     // ── Session callbacks ─────────────────────────────────────────────────────
 
     private fun onSessionUpdated(session: RtspSessionState) {
