@@ -25,19 +25,12 @@ class mDNSService(private val context: Context) {
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
 
-    // Fire OS mdnsd stops answering for our record a few minutes after registration
-    // (seen ~8 min: browse empty, Android.local unresolvable, mdnsd still running);
-    // only a fresh registration brings it back. So we re-register periodically.
-    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    // Register once and leave it. Periodic re-registration was tried (Nov 2026) and
+    // made things worse: each unregister multicasts a goodbye, and on Wi-Fi that loses
+    // multicast the sender can get the goodbye but miss the re-announce. The
+    // "disappears after a few minutes" symptom was multicast loss on the Wi-Fi
+    // (TV answered ~10–30% of queries), not mdnsd dropping the record.
     private var serviceInfo: NsdServiceInfo? = null
-    @Volatile private var advertising = false
-    private val refresh = object : Runnable {
-        override fun run() {
-            if (!advertising) return
-            reregister()
-            main.postDelayed(this, REFRESH_MS)
-        }
-    }
 
     // ── Public API ───────────────────────────────────────────────────────────
 
@@ -96,10 +89,7 @@ class mDNSService(private val context: Context) {
         this.serviceInfo = serviceInfo
         this.onRegistered = onRegistered
         this.onFailed = onFailed
-        advertising = true
         register(first = true)
-        main.removeCallbacks(refresh)
-        main.postDelayed(refresh, REFRESH_MS)
     }
 
     private var onRegistered: (String) -> Unit = {}
@@ -110,7 +100,7 @@ class mDNSService(private val context: Context) {
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
                 Log.d(TAG, "Service registered as: ${info.serviceName}")
-                AirPlayDebugLog.log(TAG, "mDNS registered as ${info.serviceName}${if (first) "" else " (refresh)"}")
+                AirPlayDebugLog.log(TAG, "mDNS registered as ${info.serviceName}")
                 if (first) onRegistered(info.serviceName)
             }
             override fun onRegistrationFailed(info: NsdServiceInfo?, errorCode: Int) {
@@ -136,21 +126,7 @@ class mDNSService(private val context: Context) {
         }
     }
 
-    /** Drops the current registration and registers the same record again. */
-    private fun reregister() {
-        registrationListener?.let {
-            try { nsdManager.unregisterService(it) } catch (e: Exception) {
-                AirPlayDebugLog.log(TAG, "mDNS unregister exception: ${e.message}")
-            }
-        }
-        registrationListener = null
-        // Give mdnsd a moment to send the goodbye before announcing again.
-        main.postDelayed({ if (advertising) register(first = false) }, 1000)
-    }
-
     fun stopAdvertising() {
-        advertising = false
-        main.removeCallbacks(refresh)
         registrationListener?.let {
             try {
                 nsdManager.unregisterService(it)
@@ -169,8 +145,6 @@ class mDNSService(private val context: Context) {
             Log.w(TAG, "MulticastLock release warning: ${e.message}")
         }
     }
-
-    private companion object { const val REFRESH_MS = 3 * 60 * 1000L }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
