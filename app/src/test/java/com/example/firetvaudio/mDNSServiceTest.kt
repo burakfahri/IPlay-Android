@@ -86,6 +86,18 @@ class mDNSServiceTest {
     }
 
     @Test
+    fun `receiver name prefers the user's device name`() {
+        assertEquals("Burak's Fire TV", AirPlayUtils.pickReceiverName("  Burak's Fire TV ", "AFTKA"))
+    }
+
+    @Test
+    fun `receiver name falls back to model when device name is blank`() {
+        assertEquals("FireTV-AFTKA", AirPlayUtils.pickReceiverName(null, "AFTKA"))
+        assertEquals("FireTV-AFTKA", AirPlayUtils.pickReceiverName("  ", "AFTKA"))
+        assertEquals("FireTV-FireTV", AirPlayUtils.pickReceiverName(null, null))
+    }
+
+    @Test
     fun `service name with no spaces is unchanged after prefix`() {
         assertEquals("FireTV-KFTV8H", AirPlayUtils.buildServiceName("KFTV8H"))
     }

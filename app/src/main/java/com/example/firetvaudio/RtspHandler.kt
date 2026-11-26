@@ -77,8 +77,7 @@ class RtspHandler(
             onStatusChange("Reading device info…", req.clientIp.ifBlank { null })
             // Use hapPairing.deviceId — must be identical to the mDNS TXT deviceid and
             // to the value signed in pair-verify.  Do NOT re-derive from Build.FINGERPRINT.
-            val model   = Build.MODEL?.takeIf { it.isNotEmpty() } ?: "FireTV"
-            val devName = AirPlayUtils.buildServiceName(model)
+            val devName = AirPlayUtils.currentReceiverName()
             val xmlPlist = AirPlayUtils.buildInfoPlist(hapPairing.deviceId, devName, pkHex = hapPairing.publicKeyHex)
             val isBinaryClient = req.bodyBytes.isNotEmpty() ||
                 req.contentType.contains("binary-plist") ||

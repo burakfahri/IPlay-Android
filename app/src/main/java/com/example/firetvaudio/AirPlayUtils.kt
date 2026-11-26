@@ -146,6 +146,21 @@ $pkEntry</dict>
     /** Sanitises a device model string into a valid mDNS service name. */
     fun buildServiceName(model: String): String =
         "FireTV-${model.replace(" ", "-")}"
+
+    /**
+     * Name shown in the sender's AirPlay list. Set once at service start from the
+     * Fire TV's own device name (Settings → My Fire TV → About), e.g. "Burak's Fire TV".
+     */
+    @Volatile var receiverName: String = ""
+
+    /** The user's device name if set, else "FireTV-<model>". */
+    fun pickReceiverName(userName: String?, model: String?): String =
+        userName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: buildServiceName(model?.takeIf { it.isNotEmpty() } ?: "FireTV")
+
+    /** [receiverName], falling back to the model-based name before it is set. */
+    fun currentReceiverName(): String =
+        receiverName.ifEmpty { pickReceiverName(null, android.os.Build.MODEL) }
 }
 
 /**

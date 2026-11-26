@@ -90,9 +90,8 @@ class AirPlayHTTPServer(
         // Build.FINGERPRINT / Build.MODEL are Android system fields that return null
         // in JVM unit tests even though Kotlin types them as non-null String.
         val seed  = Build.FINGERPRINT?.takeIf { it.isNotEmpty() } ?: "test-fingerprint"
-        val model = Build.MODEL?.takeIf { it.isNotEmpty() } ?: "FireTV"
         val deviceId   = AirPlayUtils.generateDeviceId(seed)
-        val deviceName = AirPlayUtils.buildServiceName(model)
+        val deviceName = AirPlayUtils.currentReceiverName()
         return AirPlayUtils.buildInfoPlist(deviceId, deviceName)
     }
 }

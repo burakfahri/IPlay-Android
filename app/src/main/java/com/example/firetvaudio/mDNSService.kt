@@ -48,7 +48,7 @@ class mDNSService(private val context: Context) {
         onFailed: (errorCode: Int) -> Unit
     ) {
         val deviceId    = generateDeviceId()
-        val serviceName = "FireTV-${Build.MODEL}".replace(" ", "-")
+        val serviceName = AirPlayUtils.currentReceiverName()
 
         Log.d(TAG, "Registering mDNS service: $serviceName on port $port")
         Log.d(TAG, "  deviceid = $deviceId")

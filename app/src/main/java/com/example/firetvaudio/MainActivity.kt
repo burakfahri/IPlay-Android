@@ -160,7 +160,13 @@ fun AirPlayReceiverUI(
     videoAspectRatio: Float = 16f / 9f,
     onSurfaceViewReady: (SurfaceView?) -> Unit = {}
 ) {
-    val deviceName = remember { "FireTV-${Build.MODEL}".replace(" ", "-") }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val deviceName = remember {
+        AirPlayUtils.pickReceiverName(
+            try { android.provider.Settings.Global.getString(context.contentResolver, "device_name") } catch (_: Exception) { null },
+            Build.MODEL
+        )
+    }
 
     var showOsd by remember { mutableStateOf(false) }
     LaunchedEffect(isStreaming, connectedFrom) {

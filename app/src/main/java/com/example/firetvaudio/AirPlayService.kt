@@ -60,6 +60,10 @@ class AirPlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         installBouncyCastle()
+        AirPlayUtils.receiverName = AirPlayUtils.pickReceiverName(
+            try { android.provider.Settings.Global.getString(contentResolver, "device_name") } catch (_: Exception) { null },
+            Build.MODEL
+        )
         createNotificationChannel()
         setupVideoMode()
         Log.d(TAG, "Service created")
