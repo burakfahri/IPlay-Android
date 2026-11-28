@@ -157,6 +157,9 @@ class MdnsResponder(
             val recs = records()
             if (!q.questions.any { recs.answers(it) }) continue
             nOurs++
+            // Someone browsing for AirPlay: a likely sender, keep its ARP entry for us fresh.
+            if (q.questions.any { it.type == MdnsPacket.TYPE_PTR && it.name.equals(Constants.SERVICE_TYPE + ".local", true) })
+                NeighborKeeper.remember(from.address.hostAddress ?: "")
             lastQuestions = "${from.address.hostAddress}: " + q.questions.joinToString { "${it.name}/${it.type}" }
             val legacy = from.port != MdnsPacket.PORT          // one-shot resolver: unicast, echo id + questions
             val wantsUnicast = legacy || q.questions.any { it.unicastResponse }

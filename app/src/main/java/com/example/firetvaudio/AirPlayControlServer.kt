@@ -110,7 +110,10 @@ class AirPlayControlServer(
                     AirPlayDebugLog.log(TAG, msgIn)
                     // A sender starting a session (not a status probe like /info or /debug-log).
                     if (request.uri.startsWith("/pair-") || request.method == "SETUP" ||
-                        request.uri == "/play" || request.uri == "/web/open") onSessionStart?.invoke(clientIp)
+                        request.uri == "/play" || request.uri == "/web/open") {
+                        onSessionStart?.invoke(clientIp)
+                        NeighborKeeper.remember(clientIp)
+                    }
 
                     val response = handler.handle(request)
 

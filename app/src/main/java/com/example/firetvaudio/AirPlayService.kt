@@ -68,6 +68,10 @@ class AirPlayService : Service() {
         setupVideoMode()
         setupWebOpen()
         AirPlayControlServer.onSessionStart = { wakeForSession(it) }
+        val nprefs = getSharedPreferences("neighbors", MODE_PRIVATE)
+        NeighborKeeper.load(nprefs.getString("ips", "")!!.split(',').filter { it.isNotBlank() })
+        NeighborKeeper.onChanged = { ips -> nprefs.edit().putString("ips", ips.joinToString(",")).apply() }
+        NeighborKeeper.start()
         registerReceiver(screenReceiver, android.content.IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON)
         })
@@ -198,6 +202,7 @@ class AirPlayService : Service() {
         job?.cancel()
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         AirPlayControlServer.onSessionStart = null
+        NeighborKeeper.stop(); NeighborKeeper.onChanged = null
         setStayReachable(false)
         if (::receiver.isInitialized) receiver.stop()
         AirPlayVideo.stop("service destroyed")
