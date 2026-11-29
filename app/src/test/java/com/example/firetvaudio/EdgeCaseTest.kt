@@ -1,11 +1,7 @@
 package com.example.firetvaudio
 
 import org.junit.Assert.*
-import org.junit.After
-import org.junit.Before
 import org.junit.Test
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * Edge case and boundary condition tests.
@@ -16,19 +12,6 @@ import java.net.URL
  * Run with: ./gradlew :app:test
  */
 class EdgeCaseTest {
-
-    private val TEST_PORT = 18775
-    private lateinit var server: AirPlayHTTPServer
-
-    @Before
-    fun setUp() {
-        server = AirPlayHTTPServer(TEST_PORT) { _, _ -> }
-        server.start(3000, false)
-        Thread.sleep(100)
-    }
-
-    @After
-    fun tearDown() { server.stop() }
 
     // ── Device ID edge cases ──────────────────────────────────────────────────
 
@@ -155,55 +138,6 @@ class EdgeCaseTest {
         assertFalse(AirPlayUtils.isValidPort(Int.MAX_VALUE))
         assertFalse(AirPlayUtils.isValidPort(-1))
         assertFalse(AirPlayUtils.isValidPort(0))
-    }
-
-    // ── HTTP edge cases ───────────────────────────────────────────────────────
-
-    @Test
-    fun `server handles empty URI gracefully`() {
-        // Some HTTP clients send unusual paths; server must not crash
-        try {
-            val conn = URL("http://127.0.0.1:$TEST_PORT/").openConnection() as HttpURLConnection
-            conn.connectTimeout = 2000
-            conn.connect()
-            val code = conn.responseCode
-            assertTrue("Server must return a valid HTTP status for /", code in 200..599)
-            conn.disconnect()
-        } catch (e: Exception) {
-            fail("Server must not throw exception for root path: ${e.message}")
-        }
-    }
-
-    @Test
-    fun `server handles very long URI without crashing`() {
-        val longPath = "/" + "a".repeat(2000)
-        val conn = URL("http://127.0.0.1:$TEST_PORT$longPath").openConnection() as HttpURLConnection
-        conn.connectTimeout = 2000
-        conn.readTimeout = 2000
-        try {
-            conn.connect()
-            val code = conn.responseCode
-            assertTrue("Server must handle long URI gracefully", code in 200..599)
-        } catch (e: Exception) {
-            // Acceptable: server may reset the connection for very long paths
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    @Test
-    fun `server responds to rapid sequential requests without degrading`() {
-        val responseCodes = (1..10).map {
-            val conn = URL("http://127.0.0.1:$TEST_PORT/info").openConnection() as HttpURLConnection
-            conn.connectTimeout = 2000
-            conn.readTimeout = 2000
-            conn.connect()
-            val code = conn.responseCode
-            conn.disconnect()
-            code
-        }
-        assertTrue("All rapid sequential requests must return 200",
-            responseCodes.all { it == 200 })
     }
 
     // ── MAC address validation edge cases ─────────────────────────────────────

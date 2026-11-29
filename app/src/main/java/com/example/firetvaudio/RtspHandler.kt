@@ -15,7 +15,7 @@ import java.util.concurrent.ThreadLocalRandom
  *   5. ANNOUNCE rtsp://…     → SDP with AES key/IV, video dimensions
  *   6. SETUP   rtsp://…      → transport negotiation (RTP ports)
  *   7. RECORD  rtsp://…      → start streaming
- *   8. (video data via UDP RTP — handled by RtpReceiver)
+ *   8. (video data via UDP RTP — handled by MirroringVideoReceiver)
  *   9. TEARDOWN              → end session
  *
  * One [RtspHandler] per client connection (session isolation).

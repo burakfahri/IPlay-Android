@@ -25,13 +25,18 @@ A Fire TV (Android) app that impersonates an AirPlay 2 receiver so macOS/iOS dev
 
 Connection lifecycle:
 ```
-mDNSService (_airplay._tcp, port 7000)
+mDNSService → MdnsResponder (own responder on 5353, _airplay._tcp, port 7000)
   → AirPlayControlServer  (one thread per client, raw byte I/O)
     → RtspHandler         (pure request/response, no I/O — unit-testable)
       → HapPairing        (SRP-6a, X25519, Ed25519, HKDF, ChaCha20-Poly1305)
       → SdpParser / RtspSessionState
-  → RtpReceiver (UDP 5000) → VideoDecoder (MediaCodec → Surface)
+  → MirroringVideoReceiver (TCP stream) → VideoDecoder (MediaCodec → Surface)
 ```
+
+**Fire TV Wi-Fi quirk — why the network code looks unusual:** when idle, this Fire TV's Wi-Fi drops inbound broadcast/multicast while unicast still arrives (Android 9, no low-latency Wi-Fi lock).
+- `MdnsResponder` replaces NsdManager: it re-announces every 15 s on an IPv4 `DatagramChannel` (a default Java socket binds `[::]` and gets no IPv4 multicast), and announces AAAA (fe80) too.
+- `NeighborKeeper` sends 1-byte datagrams to recent senders every 30 s so their ARP entry for us stays fresh; otherwise the TV is listed but connections never arrive ("Host is down").
+- `AirPlayService` keeps the CPU and Wi-Fi awake while the screen is off (HDMI-CEC standby puts the Fire TV to sleep) and wakes the screen when a sender starts a session.
 
 **Two pairing paths — do not conflate them:**
 
@@ -49,7 +54,7 @@ mDNSService (_airplay._tcp, port 7000)
 
 ChaCha20-Poly1305 nonces: fixed 8-byte ASCII padded to 12 bytes — `PS-Msg05`, `PS-Msg06`, `PV-Msg02`, `PV-Msg03`.
 
-**mDNS TXT record** — all required for macOS to show the device: `deviceid`, `features=0x5A7FFFF7,0x41E` (bits 0/4 = AirPlay video set: iOS hands video to `/play`, served by `AirPlayVideo` + `ExoVideoPlayer`; clear them → `0x5A7FFFE6` to fall back to video inside the mirror), `flags=0x4`, `model=AppleTV6,2`, `srcvers=366.0`, `vv=2`, `pk=<64 hex chars Ed25519 pub>`.
+**mDNS TXT record** — all required for macOS to show the device: `deviceid`, `features=0x5A7FFEF7,0x400` (`Constants.AIRPLAY_FEATURES`; bits 0/4 = AirPlay video set: iOS hands video to `/play`, served by `AirPlayVideo` + `ExoVideoPlayer`; clear them → `0x5A7FFEE6` to fall back to video inside the mirror), `flags=0x4`, `model=AppleTV6,2`, `srcvers=366.0`, `vv=2`, `pk=<64 hex chars Ed25519 pub>`.
 
 **BouncyCastle**: Android's built-in BC is stripped. `AirPlayService.installBouncyCastle()` replaces it with `bcprov-jdk15on:1.70` at startup — must run before any `HapPairing` instantiation.
 

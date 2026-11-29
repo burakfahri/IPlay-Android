@@ -75,9 +75,6 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
-    // NanoHTTPD — also needed in test scope so AirPlayHTTPServerTest can start the server
-    implementation("org.nanohttpd:nanohttpd:2.3.1")
-
     // BouncyCastle — needed for HAP pairing (AirPlay 2):
     //   Ed25519 signing, X25519 Diffie-Hellman, SRP-6a, HKDF, ChaCha20-Poly1305.
     // Android ships a stripped BC; this replaces it with the full provider.

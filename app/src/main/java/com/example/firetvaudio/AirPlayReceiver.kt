@@ -10,7 +10,7 @@ import android.view.Surface
  *
  * Phase 1  — mDNS advertisement (device visible in Screen Mirroring)
  * Phase 2  — AirPlayControlServer: HTTP /info + RTSP ANNOUNCE/SETUP/RECORD
- * Phase 3  — RtpReceiver + VideoDecoder: H.264 video stream → Surface
+ * Phase 3  — MirroringVideoReceiver + VideoDecoder: H.264 video stream → Surface
  *
  * Started and stopped by [AirPlayService] (the foreground service).
  */
@@ -60,7 +60,6 @@ class AirPlayReceiver(
     )
 
     // Phase 3 components — created on demand when a session starts
-    private val rtpReceiver  = RtpReceiver()
     private val videoDecoder = VideoDecoder()
 
     @Volatile private var isRunning = false
@@ -110,16 +109,12 @@ class AirPlayReceiver(
         mirroringReceiver.stop()
         audioReceiver.stop()
         sideChannels.stop()
-        rtpReceiver.stop()
         videoDecoder.release()
         controlServer.stop()
         mDNS.stopAdvertising()
         isRunning = false
         Log.d(TAG, "All services stopped")
     }
-
-    /** Called on screen off/on; see [MdnsResponder.setPaused]. */
-    fun setAsleep(asleep: Boolean) = mDNS.setAsleep(asleep)
 
     // ── Session callbacks ─────────────────────────────────────────────────────
 
@@ -217,7 +212,6 @@ class AirPlayReceiver(
         sideChannels.stopClientTimingSync()
         mirroringReceiver.stop()
         audioReceiver.stop()
-        rtpReceiver.stop()
         videoDecoder.stop()
         onStatusChange("Ready for AirPlay", null)
     }
@@ -228,6 +222,4 @@ class AirPlayReceiver(
     fun getDeviceId(): String = mDNS.generateDeviceId()
 
     // Keep the old method name for backward compatibility with AirPlayService
-    @Deprecated("Use startMdnsAdvertisement()", ReplaceWith("startMdnsAdvertisement()"))
-    fun startmDNSAdvertisement() = startMdnsAdvertisement()
 }

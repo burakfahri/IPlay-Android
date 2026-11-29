@@ -17,10 +17,7 @@ import org.junit.Test
  *   GAP 2 ← extractPlistValue with missing keys, multi-whitespace, CDATA
  *   GAP 3 ← isWellFormedPlist partial/truncated plists
  *   GAP 4 ← generateDeviceId with repeated-character seeds (hash collision check)
- *
- * AirPlayHTTPServer.kt  ✅  serve() branches: GET /info, GET /server-info,
- *                           POST, OPTIONS, 404 all covered.
- *   GAP 5 ← null session → BAD_REQUEST branch is never exercised in any test
+ *   GAP 5 ← plist with unusual device name / empty device ID
  *   GAP 6 ← OPTIONS Public header exact content — tests only check ANNOUNCE/SETUP;
  *            GET_PARAMETER and SET_PARAMETER (present in production) not checked
  *
@@ -198,10 +195,7 @@ class CoverageGapTest {
     }
 
     // ══════════════════════════════════════════════════════════════════════════
-    // GAP 5 – AirPlayHTTPServer null session (BAD_REQUEST branch)
-    // Note: NanoHTTPD only passes null when there is an internal parsing error.
-    // We cannot simulate this without a real HTTP parse failure; instead we
-    // test the AirPlayUtils layer that informs this branch.
+    // GAP 5 – plist robustness for unusual inputs
     // ══════════════════════════════════════════════════════════════════════════
 
     @Test
@@ -282,7 +276,7 @@ class CoverageGapTest {
 
     @Test
     fun `GAP8 generateDeviceId is the same function used by both mDNS and HTTP server`() {
-        // Both mDNSService.generateDeviceId() and AirPlayHTTPServer.buildInfoPlist()
+        // Both mDNSService.generateDeviceId() and RtspHandler (/info plist)
         // delegate to AirPlayUtils.generateDeviceId(Build.FINGERPRINT).
         // This test verifies the delegation produces a consistent result.
         val fingerprint = "test/fingerprint/1.0"
