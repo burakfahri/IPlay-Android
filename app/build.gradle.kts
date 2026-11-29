@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace   = "com.example.firetvaudio"
+    namespace   = "com.iplay.androidtvaudio"
     compileSdk  = 34
 
     defaultConfig {
-        applicationId = "com.example.firetvaudio"
+        applicationId = "com.iplay.androidtvaudio"
         minSdk        = 21
         targetSdk     = 34
         versionCode   = 1

@@ -39,7 +39,7 @@ curl http://192.168.50.209:7000/debug-log      # in-memory app log (last 500 lin
 $ADB -s 192.168.50.209:5555 logcat -v time AirPlayControlServer:V MirroringVideoReceiver:V VideoDecoder:V AudioReceiver:V RtspHandler:V '*:S'
 $ADB -s 192.168.50.209:5555 exec-out screencap -p > tv.png      # what the TV shows
 # real rendered fps:
-$ADB -s 192.168.50.209:5555 shell dumpsys SurfaceFlinger --latency 'SurfaceView - com.example.firetvaudio/com.example.firetvaudio.MainActivity#0'
+$ADB -s 192.168.50.209:5555 shell dumpsys SurfaceFlinger --latency 'SurfaceView - com.iplay.androidtvaudio/com.iplay.androidtvaudio.MainActivity#0'
 ```
 
 Gradle on this machine: `~/.gradle/wrapper/dists/gradle-8.14-bin/38aieal9i53h9rfe7vjup95b9/gradle-8.14/bin/gradle` (the 8.2 path in CLAUDE.md does not exist here).

@@ -64,7 +64,7 @@ Use the Gradle wrapper (JDK 17; set `org.gradle.java.home` in `~/.gradle/gradle.
 ```bash
 ./gradlew assembleDebug                                              # build APK
 ./gradlew test                                                       # all JVM unit tests
-./gradlew test --tests "com.example.firetvaudio.RtspHandlerTest"    # single class
+./gradlew test --tests "com.iplay.androidtvaudio.RtspHandlerTest"    # single class
 python3 run_tests.py                                               # integration checks (no device)
 ```
 
