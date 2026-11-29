@@ -36,7 +36,7 @@ mDNSService → MdnsResponder (own responder on 5353, _airplay._tcp, port 7000)
 **Fire TV Wi-Fi quirk — why the network code looks unusual:** when idle, this Fire TV's Wi-Fi drops inbound broadcast/multicast while unicast still arrives (Android 9, no low-latency Wi-Fi lock).
 - `MdnsResponder` replaces NsdManager: it re-announces every 15 s on an IPv4 `DatagramChannel` (a default Java socket binds `[::]` and gets no IPv4 multicast), and announces AAAA (fe80) too.
 - `NeighborKeeper` sends 1-byte datagrams to recent senders every 30 s so their ARP entry for us stays fresh; otherwise the TV is listed but connections never arrive ("Host is down").
-- `AirPlayService` keeps the CPU and Wi-Fi awake while the screen is off (HDMI-CEC standby puts the Fire TV to sleep) and wakes the screen when a sender starts a session.
+- `AirPlayService` keeps the CPU awake (partial wake lock) while the screen is off (HDMI-CEC standby puts the Fire TV to sleep) and wakes the screen when a sender starts a session.
 
 **Two pairing paths — do not conflate them:**
 

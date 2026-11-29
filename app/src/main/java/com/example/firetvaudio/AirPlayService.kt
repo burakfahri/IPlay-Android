@@ -80,7 +80,8 @@ class AirPlayService : Service() {
 
     /**
      * The Fire TV sleeps when the TV sends HDMI-CEC <Standby>, and its Wi-Fi is suspended.
-     * Like an Apple TV, we stay reachable while asleep (CPU + Wi-Fi locks) and wake the
+     * Like an Apple TV, we stay reachable while asleep (partial wake lock; a high-perf
+     * Wi-Fi lock was A/B tested and changed nothing) and wake the
      * device when a sender starts a session; waking makes Fire OS turn the TV on over CEC.
      */
     private val screenReceiver = object : android.content.BroadcastReceiver() {
@@ -92,22 +93,17 @@ class AirPlayService : Service() {
     }
 
     private var cpuLock: android.os.PowerManager.WakeLock? = null
-    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
 
     @Suppress("DEPRECATION")
     private fun setStayReachable(on: Boolean) {
         try {
             if (on) {
                 val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
-                val wm = applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager
                 if (cpuLock == null) cpuLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,
                     "FireTVAirPlay:reachable").apply { setReferenceCounted(false) }
-                if (wifiLock == null) wifiLock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF,
-                    "FireTVAirPlay:reachable").apply { setReferenceCounted(false) }
-                cpuLock?.acquire(); wifiLock?.acquire()
+                cpuLock?.acquire()
             } else {
                 cpuLock?.takeIf { it.isHeld }?.release()
-                wifiLock?.takeIf { it.isHeld }?.release()
             }
         } catch (e: Exception) { AirPlayDebugLog.log(TAG, "reachable locks: ${e.message}") }
     }
