@@ -1,51 +1,68 @@
-# Fire TV AirPlay Receiver — Phase 1
+# IPlay: Android
 
-Makes your Fire Stick appear in **macOS Control Center → Screen Mirroring**.
+An AirPlay 2 receiver for Amazon Fire TV (and other Android TV devices). Your iPhone, iPad or Mac lists the Fire TV under **Screen Mirroring**, like an Apple TV.
 
-## What Phase 1 does
-- Advertises `_airplay._tcp` via mDNS with all 6 Apple-required TXT fields
-- HTTP server on port 7000 responds to macOS `/info` requests with a device plist
-- Status UI (Jetpack Compose, dark theme) shows live state
-- Foreground service keeps it running when you switch away
+> Independent project, not affiliated with or endorsed by Apple or Amazon. AirPlay is a trademark of Apple Inc.
 
-## Open in Android Studio / IntelliJ
-1. **File → Open** → select this `FireTVAirPlayReceiver` folder
-2. Let Gradle sync finish (downloads Gradle 8.2 + dependencies on first open)
-3. Connect your Fire Stick via ADB (see below)
-4. **Run → Select Fire Stick as target**
+## Features
 
-## Connect Fire Stick via Wi-Fi ADB
+- **Screen mirroring** from iOS and macOS: H.264 video and AAC audio, with HAP pairing and FairPlay key exchange.
+- **AirPlay video**: when you send a video (for example from YouTube or Safari), iOS hands over the stream URL and the TV plays it full screen with ExoPlayer, as an Apple TV does. When the video ends, mirroring resumes.
+- **Send Tab to TV**: a Chrome extension (`browser-extension/`) opens the current tab on the TV in the same signed-in session (cookies plus local and session storage). The TV then plays it in its own WebView, including Widevine streams.
+- **Discovery that works on Fire TV Wi-Fi**: the app runs its own mDNS responder and keeps senders' ARP entries fresh, because Fire TV's Wi-Fi drops broadcasts when idle.
+- **Wake on AirPlay**: if HDMI-CEC standby put the Fire TV to sleep, a connecting sender wakes it up.
+- The receiver uses the Fire TV's own name, for example "Living Room Fire TV".
+
+## Install
+
+1. On the Fire TV, open **Settings → My Fire TV → About** and click **Build** 7 times.
+2. Under **Developer Options**, turn on **ADB Debugging**.
+3. Build and install from a computer on the same network:
+
 ```bash
-# 1. Enable Developer Options: Settings → My Fire TV → About → click Build Number 7×
-# 2. Enable ADB: Settings → My Fire TV → Developer Options → ADB Debugging ON
-# 3. Enable Network ADB: Developer Options → Network ADB ON
-# 4. Note the IP shown, then:
-adb connect <FireStick-IP>:5555
-adb devices   # should show the Fire Stick
+adb connect <fire-tv-ip>:5555
+./gradlew installDebug
 ```
 
-## Expected result after Phase 1
-| What you see | Meaning |
-|---|---|
-| "FireTV-[Model]" in macOS Screen Mirroring list | Phase 1 working |
-| macOS shows "Connecting…" then stops | Normal — Phase 2 (RTSP) not wired yet |
-| Status screen updates to "Mac is reading device info…" | HTTP /info request received |
+Open **IPlay: Android** once. It keeps running as a foreground service, so the TV stays visible in Screen Mirroring.
 
-## Troubleshooting
-| Symptom | Fix |
-|---|---|
-| Not in Screen Mirroring list | Both devices must be on the same Wi-Fi network |
-| mDNS registration failed | Check Wi-Fi on Fire Stick; restart the app |
-| HTTP server error on port 7000 | Change `HTTP_PORT` in `Constants.kt` |
-| App not starting | Check ADB logcat: `adb logcat -s AirPlayService mDNSService` |
+## Send Tab to TV (Chrome)
 
-## Project structure
+1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the `browser-extension/` folder.
+2. On a page you want on the TV, click the extension and enter the TV's IP address and the **Web code** shown in the app.
+
+The code is required because the request carries your session cookies. Only use it on a network you trust.
+
+## Build and test
+
+You need JDK 17 and the Android SDK.
+
+```bash
+./gradlew assembleDebug   # build the APK
+./gradlew test            # JVM unit tests
+python3 run_tests.py      # integration checks (no device needed)
 ```
-app/src/main/java/com/example/firetvaudio/
-├── Constants.kt          — all config (ports, AirPlay flags)
-├── mDNSService.kt        — mDNS advertisement with correct TXT records
-├── AirPlayHTTPServer.kt  — NanoHTTPD server, /info endpoint
-├── AirPlayReceiver.kt    — orchestrator
-├── AirPlayService.kt     — foreground service
-└── MainActivity.kt       — Compose UI
+
+## How it works
+
 ```
+mDNS (_airplay._tcp, port 7000) → AirPlayControlServer → RtspHandler
+    → HapPairing (SRP-6a, X25519, Ed25519, ChaCha20-Poly1305) + FairPlay
+    → MirroringVideoReceiver / AudioReceiver → MediaCodec
+    → /play → AirPlayVideo → ExoPlayer
+```
+
+`CLAUDE.md` has the protocol details and constants.
+
+## Credits
+
+Parts of this project are ported from these projects, both GPL-3.0:
+
+- [UxPlay](https://github.com/FDH2/UxPlay): AirPlay video (`/play`, HLS playlists)
+- [playfair](https://github.com/EstebanKubata/playfair): FairPlay decryption
+
+The pairing flow was checked against [openairplay/airplay2-receiver](https://github.com/openairplay/airplay2-receiver).
+
+## License
+
+[GNU General Public License v3.0](LICENSE). Because of the GPL-3.0 code above, the project is licensed under GPL-3.0.

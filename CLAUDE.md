@@ -60,13 +60,11 @@ ChaCha20-Poly1305 nonces: fixed 8-byte ASCII padded to 12 bytes — `PS-Msg05`, 
 
 ## Build & Test Commands
 
-No `gradlew` — use the installed Gradle binary:
+Use the Gradle wrapper (JDK 17; set `org.gradle.java.home` in `~/.gradle/gradle.properties` if your default JDK is newer):
 ```bash
-GRADLE=/Users/burak/.gradle/wrapper/dists/gradle-8.2-bin/bbg7u40eoinfdyxsxr3z4i7ta/gradle-8.2/bin/gradle
-
-$GRADLE assembleDebug                                              # build APK
-$GRADLE test                                                       # all JVM unit tests
-$GRADLE test --tests "com.example.firetvaudio.RtspHandlerTest"    # single class
+./gradlew assembleDebug                                              # build APK
+./gradlew test                                                       # all JVM unit tests
+./gradlew test --tests "com.example.firetvaudio.RtspHandlerTest"    # single class
 python3 run_tests.py                                               # integration checks (no device)
 ```
 

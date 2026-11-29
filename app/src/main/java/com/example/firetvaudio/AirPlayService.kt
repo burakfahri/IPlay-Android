@@ -216,7 +216,7 @@ class AirPlayService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 Constants.NOTIFICATION_CHANNEL_ID,
-                "AirPlay Receiver",
+                "IPlay: Android",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Fire TV is active as an AirPlay screen mirror receiver"
@@ -234,7 +234,7 @@ class AirPlayService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, Constants.NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("AirPlay Receiver")
+            .setContentTitle("IPlay: Android")
             .setContentText(status)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(pendingIntent)
