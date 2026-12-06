@@ -10,6 +10,25 @@ A **100% free, ad-free, open-source AirPlay 2 receiver** for Amazon Fire TV and 
 
 > Independent project, not affiliated with or endorsed by Apple or Amazon. AirPlay is a trademark of Apple Inc.
 
+## Quick Install (APK)
+
+**Direct download:** [**IPlay-Android-v1.0.0.apk**](https://github.com/burakfahri/IPlay-Android/releases/latest/download/IPlay-Android-v1.0.0.apk) · [**All Releases**](https://github.com/burakfahri/IPlay-Android/releases/latest)
+
+### Fire TV (No PC — using Downloader)
+1. On Fire TV, go to **Settings → My Fire TV → About**, click **Build** 7 times to unlock **Developer Options**, then allow **Install unknown apps** for **Downloader**.
+2. Open **Downloader** and go to `https://github.com/burakfahri/IPlay-Android/releases/latest` (or paste `https://github.com/burakfahri/IPlay-Android/releases/latest/download/IPlay-Android-v1.0.0.apk`).
+3. Install and open **IPlay: Android** once — it stays running as a foreground service so the TV remains visible in Screen Mirroring.
+
+### Auto-Updates (Obtainium)
+Add `https://github.com/burakfahri/IPlay-Android` in [**Obtainium**](https://github.com/ImranR98/Obtainium) to track and install new GitHub releases automatically.
+
+### From a Computer (ADB)
+```bash
+curl -LO https://github.com/burakfahri/IPlay-Android/releases/latest/download/IPlay-Android-v1.0.0.apk
+adb connect <fire-tv-ip>:5555
+adb install -r IPlay-Android-v1.0.0.apk
+```
+
 ## Features
 
 - **Screen mirroring** from iOS and macOS: H.264 video and AAC audio, with HAP pairing and FairPlay key exchange.
@@ -19,29 +38,6 @@ A **100% free, ad-free, open-source AirPlay 2 receiver** for Amazon Fire TV and 
 - **Wake on AirPlay**: if HDMI-CEC standby put the Fire TV to sleep, a connecting sender wakes it up.
 - **Native device name**: the receiver advertises the Fire TV's own name, for example "Living Room Fire TV".
 
-## Download & Install
-
-### Option 1: Direct APK (Fire TV / Android TV)
-1. Download `IPlay-Android-v1.0.0.apk` from the [**Latest Release**](https://github.com/burakfahri/IPlay-Android/releases/latest) (or via the **Downloader** app / **Obtainium** on Fire TV).
-2. Install via ADB from a computer on the same network:
-
-```bash
-adb connect <fire-tv-ip>:5555
-adb install -r IPlay-Android-v1.0.0.apk
-```
-
-### Option 2: Build from Source
-1. On the Fire TV, open **Settings → My Fire TV → About** and click **Build** 7 times.
-2. Under **Developer Options**, turn on **ADB Debugging**.
-3. Build and install:
-
-```bash
-adb connect <fire-tv-ip>:5555
-./gradlew installDebug
-```
-
-Open **IPlay: Android** once. It keeps running as a foreground service, so the TV stays visible in Screen Mirroring.
-
 ## Send Tab to TV (Chrome)
 
 1. Download and unzip `IPlay-Chrome-Extension-v1.0.0.zip` from the [**Latest Release**](https://github.com/burakfahri/IPlay-Android/releases/latest) (or use the `browser-extension/` folder directly).
@@ -50,13 +46,14 @@ Open **IPlay: Android** once. It keeps running as a foreground service, so the T
 
 The code is required because the request carries your session cookies. Only use it on a network you trust.
 
-## Build and test
+## Build from Source & Test
 
 You need JDK 17 and the Android SDK.
 
 ```bash
 ./gradlew assembleDebug   # build the APK
 ./gradlew test            # JVM unit tests
+./gradlew installDebug    # install directly to a connected ADB device
 python3 run_tests.py      # integration checks (no device needed)
 ```
 
@@ -70,6 +67,14 @@ mDNS (_airplay._tcp, port 7000) → AirPlayControlServer → RtspHandler
 ```
 
 `CLAUDE.md` has the protocol details and constants.
+
+## How to Contribute
+
+Contributions, bug reports, and device compatibility tests are very welcome!
+
+- **Report a bug:** Open an issue with your TV model, iOS/macOS version, and (if possible) the live diagnostic log from `http://<fire-tv-ip>:7000/debug-log`.
+- **Submit a PR:** Fork the repo, create a branch, run `./gradlew test` to verify all unit tests pass, and open a pull request.
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, debugging tips, and guidelines.
 
 ## Credits
 
