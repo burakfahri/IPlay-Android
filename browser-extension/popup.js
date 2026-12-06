@@ -10,7 +10,7 @@ chrome.storage.local.get(["tv", "code"], ({ tv, code }) => {
   if (code) $("code").value = code;
 });
 
-/** "www.todtv.com.tr" → "todtv.com.tr", "app.example.com" → "example.com". */
+/** "www.example.co.uk" → "example.co.uk", "app.example.com" → "example.com". */
 function siteDomain(host) {
   const parts = host.split(".");
   const n = /^(com|net|org|gov|edu|gen|co|ac|bel|k12)\.[a-z]{2}$/.test(parts.slice(-2).join(".")) ? 3 : 2;
