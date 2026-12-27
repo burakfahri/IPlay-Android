@@ -37,6 +37,10 @@ class AirPlayService : Service() {
         /** Live status callback — set by MainActivity to update the UI. */
         @Volatile var statusCallback: ((String, String?) -> Unit)? = null
 
+        /** Latest status, so MainActivity can show it when reopened while the service runs. */
+        @Volatile var lastStatus = "Initializing…"
+            private set
+
         /**
          * The Surface created by the SurfaceView in MainActivity.
          * AirPlayReceiver reads this when RTSP RECORD arrives to start
@@ -148,12 +152,17 @@ class AirPlayService : Service() {
         }
     }
 
+    private fun showStatus(status: String, device: String?) {
+        lastStatus = status
+        statusCallback?.invoke(status, device)
+    }
+
     private fun setupVideoMode() {
         val player = ExoVideoPlayer(applicationContext)
         videoPlayer = player
         AirPlayVideo.player = player
         AirPlayVideo.onActiveChanged = { active ->
-            statusCallback?.invoke(if (active) "▶ AirPlay video" else "Ready for AirPlay", null)
+            showStatus(if (active) "▶ AirPlay video" else "Ready for AirPlay", null)
             onVideoActiveChanged?.invoke(active)
             if (active) {
                 // Bring the player to the front like an Apple TV does; harmless if already visible.
@@ -181,7 +190,7 @@ class AirPlayService : Service() {
         }
 
         receiver = AirPlayReceiver(this) { status, device ->
-            statusCallback?.invoke(status, device)
+            showStatus(status, device)
             updateNotification(status)
         }
 
@@ -205,6 +214,7 @@ class AirPlayService : Service() {
         AirPlayVideo.player = null
         AirPlayVideo.onActiveChanged = null
         WebOpen.launcher = null
+        lastStatus = "Initializing…"
         super.onDestroy()
     }
 

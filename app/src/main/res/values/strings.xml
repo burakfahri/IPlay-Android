@@ -10,7 +10,8 @@
     <string name="badge_ready">Broadcasting • Ready</string>
     <string name="badge_connecting">Connecting • HAP + FairPlay</string>
     <string name="badge_live">%1$s • Live • Connected</string>
-    <string name="title_waiting">Waiting for a connection</string>
+    <string name="title_starting">Starting…</string>
+    <string name="title_ready">Ready for AirPlay</string>
     <string name="subtitle_connect">Connect from an iPhone or Mac on the same Wi-Fi</string>
     <string name="step_open_control_center">1. Open Control Center on your iPhone</string>
     <string name="step_tap_screen_mirroring">2. Tap Screen Mirroring</string>

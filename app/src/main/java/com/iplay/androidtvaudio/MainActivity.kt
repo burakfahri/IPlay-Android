@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        connectionStatus.value = AirPlayService.lastStatus
         AirPlayService.onVideoSizeChanged = { width, height ->
             if (width > 0 && height > 0) {
                 runOnUiThread {
@@ -249,12 +250,14 @@ fun AirPlayReceiverUI(
                 else -> stringResource(R.string.badge_ready)
             }
 
-            val heroTitle = if (
+            val heroTitle = if (status == "Ready for AirPlay") {
+                stringResource(R.string.title_ready)
+            } else if (
                 status.startsWith("Waiting", ignoreCase = true) ||
                 status.startsWith("Advertising", ignoreCase = true) ||
                 status.startsWith("Initializing", ignoreCase = true)
             ) {
-                stringResource(R.string.title_waiting)
+                stringResource(R.string.title_starting)
             } else {
                 status
             }

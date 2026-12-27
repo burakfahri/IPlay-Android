@@ -3,7 +3,8 @@
     <string name="badge_ready">mDNS Yayında • Hazır</string>
     <string name="badge_connecting">El Sıkışma • HAP + FairPlay</string>
     <string name="badge_live">%1$s • Canlı Yayın • Bağlı</string>
-    <string name="title_waiting">Bağlantı Bekleniyor</string>
+    <string name="title_starting">Başlatılıyor…</string>
+    <string name="title_ready">AirPlay İçin Hazır</string>
     <string name="subtitle_connect">Aynı Wi-Fi ağındaki iPhone veya Mac\'ten bağlanın</string>
     <string name="step_open_control_center">1. iPhone\'da Denetim Merkezi\'ni açın</string>
     <string name="step_tap_screen_mirroring">2. Ekran Yansıtma simgesine dokunun</string>
