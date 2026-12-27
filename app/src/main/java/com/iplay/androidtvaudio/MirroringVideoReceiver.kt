@@ -14,6 +14,7 @@ import java.net.Socket
 import java.net.SocketException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
@@ -337,8 +338,8 @@ class MirroringVideoReceiver {
      * Byte-exact continuous AES-128-CTR cipher backed by batched AES/ECB/NoPadding.
      * Encrypts 256 counter blocks (4 KB) per JCE call and XORs in-place.
      */
-    private class AesCtrCipher(key: ByteArray, iv: ByteArray) {
-        private val ecb = Cipher.getInstance("AES/ECB/NoPadding").apply {
+    internal class AesCtrCipher(key: ByteArray, iv: ByteArray) {
+        private val ecb = newAesEcb().apply {
             init(Cipher.ENCRYPT_MODE, SecretKeySpec(key.copyOf(16), "AES"))
         }
         private val counter = iv.copyOf(16)
@@ -353,11 +354,19 @@ class MirroringVideoReceiver {
         }
 
         fun decryptInPlace(buf: ByteArray, length: Int = buf.size) {
-            for (i in 0 until length) {
+            val keystream = keystreamBatch
+            var done = 0
+            while (done < length) {
                 if (ksPos >= BATCH_BYTES) {
                     refillKeystream()
                 }
-                buf[i] = (buf[i].toInt() xor keystreamBatch[ksPos++].toInt()).toByte()
+                val from = ksPos
+                val count = minOf(BATCH_BYTES - from, length - done)
+                for (i in 0 until count) {
+                    buf[done + i] = (buf[done + i].toInt() xor keystream[from + i].toInt()).toByte()
+                }
+                done += count
+                ksPos += count
             }
         }
 
@@ -383,6 +392,16 @@ class MirroringVideoReceiver {
         companion object {
             private const val BATCH_BLOCKS = 256
             private const val BATCH_BYTES = BATCH_BLOCKS * 16
+
+            /**
+             * AirPlayService puts BouncyCastle first for the pairing ciphers, but its AES is plain
+             * Java. Android's own provider uses the CPU's AES instructions (9x faster on a Fire TV).
+             */
+            private fun newAesEcb(): Cipher = try {
+                Cipher.getInstance("AES/ECB/NoPadding", "AndroidOpenSSL")
+            } catch (_: GeneralSecurityException) {
+                Cipher.getInstance("AES/ECB/NoPadding")
+            }
         }
     }
 
