@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="badge_ready">mDNS Yayında • Hazır</string>
+    <string name="badge_connecting">El Sıkışma • HAP + FairPlay</string>
+    <string name="badge_live">%1$s • Canlı Yayın • Bağlı</string>
+    <string name="title_waiting">Bağlantı Bekleniyor</string>
+    <string name="subtitle_connect">Aynı Wi-Fi ağındaki iPhone veya Mac\'ten bağlanın</string>
+    <string name="step_open_control_center">1. iPhone\'da Denetim Merkezi\'ni açın</string>
+    <string name="step_tap_screen_mirroring">2. Ekran Yansıtma simgesine dokunun</string>
+    <string name="step_choose_device">3. %1$s cihazını seçin</string>
+    <string name="info_heading">ALICI BİLGİLERİ</string>
+    <string name="info_name">Alıcı Adı</string>
+    <string name="info_web_code">Web Kodu</string>
+    <string name="info_protocol">Protokol</string>
+    <string name="info_control_video">Kontrol / Video</string>
+    <string name="info_side_channels">Yan Kanallar</string>
+    <string name="info_client">İstemci</string>
+    <string name="info_client_waiting">Bekleniyor…</string>
+    <string name="info_model">Model Kimliği</string>
+    <string name="footer_receiver">AirPlay 2 Ekran Yansıtma Alıcısı • srcvers %1$s</string>
+    <string name="footer_exit">Kumanda Geri: Çıkış</string>
+</resources>
