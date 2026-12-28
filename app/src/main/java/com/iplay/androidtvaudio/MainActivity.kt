@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,6 +71,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        connectionStatus.value = AirPlayService.lastStatus
         AirPlayService.onVideoSizeChanged = { width, height ->
             if (width > 0 && height > 0) {
                 runOnUiThread {
@@ -244,16 +246,18 @@ fun AirPlayReceiverUI(
             }
             val pillText = when {
                 isError -> status
-                isHandshake -> "El Sıkışma • HAP + FairPlay"
-                else -> "mDNS Yayında • Hazır"
+                isHandshake -> stringResource(R.string.badge_connecting)
+                else -> stringResource(R.string.badge_ready)
             }
 
-            val heroTitle = if (
+            val heroTitle = if (status == "Ready for AirPlay") {
+                stringResource(R.string.title_ready)
+            } else if (
                 status.startsWith("Waiting", ignoreCase = true) ||
                 status.startsWith("Advertising", ignoreCase = true) ||
                 status.startsWith("Initializing", ignoreCase = true)
             ) {
-                "Bağlantı Bekleniyor"
+                stringResource(R.string.title_starting)
             } else {
                 status
             }
@@ -363,7 +367,7 @@ fun AirPlayReceiverUI(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Aynı Wi-Fi ağındaki iPhone veya Mac'ten bağlanın",
+                            text = stringResource(R.string.subtitle_connect),
                             color = Color(0xFF94A3B8),
                             fontSize = 16.sp
                         )
@@ -373,15 +377,15 @@ fun AirPlayReceiverUI(
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             InstructionStepRow(
                                 stepNumber = "1",
-                                text = "1. iPhone'da Denetim Merkezi'ni açın"
+                                text = stringResource(R.string.step_open_control_center)
                             )
                             InstructionStepRow(
                                 stepNumber = "2",
-                                text = "2. Ekran Yansıtma simgesine dokunun"
+                                text = stringResource(R.string.step_tap_screen_mirroring)
                             )
                             InstructionStepRow(
                                 stepNumber = "3",
-                                text = "3. $deviceName cihazını seçin"
+                                text = stringResource(R.string.step_choose_device, deviceName)
                             )
                         }
                     }
@@ -398,7 +402,7 @@ fun AirPlayReceiverUI(
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             Text(
-                                text = "ALICI BİLGİLERİ",
+                                text = stringResource(R.string.info_heading),
                                 color = Color(0xFF64748B),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -411,26 +415,26 @@ fun AirPlayReceiverUI(
                                     .background(Color(0xFF1E293B))
                             )
 
-                            InfoRow("Alıcı Adı", deviceName, Color(0xFF94A3B8))
-                            InfoRow("Web Kodu", WebOpen.pairCode.ifEmpty { "—" }, Color(0xFF94A3B8))
-                            InfoRow("Protokol", "AirPlay 2 • H.264", Color(0xFF94A3B8))
+                            InfoRow(stringResource(R.string.info_name), deviceName, Color(0xFF94A3B8))
+                            InfoRow(stringResource(R.string.info_web_code), WebOpen.pairCode.ifEmpty { "—" }, Color(0xFF94A3B8))
+                            InfoRow(stringResource(R.string.info_protocol), "AirPlay 2 • H.264", Color(0xFF94A3B8))
                             InfoRow(
-                                "Kontrol / Video",
+                                stringResource(R.string.info_control_video),
                                 "${Constants.HTTP_PORT} / ${Constants.VIDEO_PORT}",
                                 Color(0xFF94A3B8)
                             )
                             InfoRow(
-                                "Yan Kanallar",
+                                stringResource(R.string.info_side_channels),
                                 "${Constants.EVENT_PORT} / ${Constants.TIMING_PORT}",
                                 Color(0xFF94A3B8)
                             )
                             InfoRow(
-                                "İstemci",
-                                connectedFrom ?: "Bekleniyor…",
+                                stringResource(R.string.info_client),
+                                connectedFrom ?: stringResource(R.string.info_client_waiting),
                                 Color(0xFF94A3B8),
                                 valueColor = if (connectedFrom != null) Color(0xFF4ADE80) else Color(0xFFCBD5E1)
                             )
-                            InfoRow("Model Kimliği", Constants.AIRPLAY_MODEL, Color(0xFF94A3B8))
+                            InfoRow(stringResource(R.string.info_model), Constants.AIRPLAY_MODEL, Color(0xFF94A3B8))
                         }
                     }
                 }
@@ -442,12 +446,12 @@ fun AirPlayReceiverUI(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "AirPlay 2 Ekran Yansıtma Alıcısı • srcvers ${Constants.AIRPLAY_SRCVERS}",
+                        text = stringResource(R.string.footer_receiver, Constants.AIRPLAY_SRCVERS),
                         color = Color(0xFF64748B),
                         fontSize = 12.sp
                     )
                     Text(
-                        text = "Kumanda Geri: Çıkış",
+                        text = stringResource(R.string.footer_exit),
                         color = Color(0xFF64748B),
                         fontSize = 12.sp
                     )
@@ -481,7 +485,7 @@ fun AirPlayReceiverUI(
                             .background(Color(0xFF4ADE80))
                     )
                     Text(
-                        text = "${connectedFrom ?: "iPhone"} • Canlı Yayın • Bağlı",
+                        text = stringResource(R.string.badge_live, connectedFrom ?: "iPhone"),
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium

@@ -5,4 +5,26 @@
     <string name="status_waiting">Ready for AirPlay</string>
     <string name="status_connected">Connected to MacBook</string>
     <string name="status_error">Error</string>
+
+    <!-- Idle screen (MainActivity) -->
+    <string name="badge_ready">Broadcasting • Ready</string>
+    <string name="badge_connecting">Connecting • HAP + FairPlay</string>
+    <string name="badge_live">%1$s • Live • Connected</string>
+    <string name="title_starting">Starting…</string>
+    <string name="title_ready">Ready for AirPlay</string>
+    <string name="subtitle_connect">Connect from an iPhone or Mac on the same Wi-Fi</string>
+    <string name="step_open_control_center">1. Open Control Center on your iPhone</string>
+    <string name="step_tap_screen_mirroring">2. Tap Screen Mirroring</string>
+    <string name="step_choose_device">3. Choose %1$s</string>
+    <string name="info_heading">RECEIVER INFO</string>
+    <string name="info_name">Name</string>
+    <string name="info_web_code">Web Code</string>
+    <string name="info_protocol">Protocol</string>
+    <string name="info_control_video">Control / Video</string>
+    <string name="info_side_channels">Side Channels</string>
+    <string name="info_client">Client</string>
+    <string name="info_client_waiting">Waiting…</string>
+    <string name="info_model">Model ID</string>
+    <string name="footer_receiver">AirPlay 2 Screen Mirroring Receiver • srcvers %1$s</string>
+    <string name="footer_exit">Back on remote: Exit</string>
 </resources>
