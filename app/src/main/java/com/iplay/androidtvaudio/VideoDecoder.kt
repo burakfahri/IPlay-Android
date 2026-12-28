@@ -40,6 +40,9 @@ class VideoDecoder {
 
     private var loggedFirstFrame = false
 
+    /** How long to wait before showing a frame the decoder has returned. */
+    private var finishDelayMs = 0L
+
     // ── Lifecycle ──────────────────────────────────────────────────────────────
 
     /**
@@ -57,6 +60,7 @@ class VideoDecoder {
             synchronized(outputLock) {
                 currentMimeType = mimeType
                 configuredSurface = surface
+                isStuck = false
                 val format = MediaFormat.createVideoFormat(mimeType, width, height)
                 format.setInteger(MediaFormat.KEY_MAX_WIDTH, 3840)
                 format.setInteger(MediaFormat.KEY_MAX_HEIGHT, 2160)
@@ -64,6 +68,11 @@ class VideoDecoder {
                 if (Build.VERSION.SDK_INT >= 23) {
                     format.setInteger(MediaFormat.KEY_PRIORITY, 0)
                 }
+                // Some decoders hold each frame until the next one arrives, which adds a frame of delay
+                // and makes network jitter visible. MediaTek (Fire TV) has its own key for this.
+                // Decoders ignore keys they don't know.
+                format.setInteger("low-latency", 1)
+                format.setInteger("vdec-lowlatency", 1)
                 val mc = MediaCodec.createDecoderByType(mimeType)
                 mc.configure(format, surface, null /* crypto */, 0 /* flags */)
                 codec = mc
@@ -80,6 +89,7 @@ class VideoDecoder {
                 codec?.let {
                     it.start()
                     isRunning = true
+                    finishDelayMs = if (".MTK." in it.name) MTK_FINISH_DELAY_MS else 0L
                     drainThread = thread(name = "VideoDecoderDrain", isDaemon = true) {
                         runOutputDrainLoop()
                     }
@@ -88,6 +98,11 @@ class VideoDecoder {
             }
         }
     }
+
+    /** The codec stopped taking input. It doesn't recover; [configure] a new one. */
+    @Volatile
+    var isStuck: Boolean = false
+        private set
 
     /** Stops the codec without releasing its resources (can be restarted). */
     fun stop() {
@@ -168,6 +183,7 @@ class VideoDecoder {
                     if (inputIndex >= 0 || !isRunning) break
                 }
                 if (inputIndex < 0) {
+                    isStuck = isRunning
                     AirPlayDebugLog.log(TAG, "WARN: Dropped video frame (${totalLen}B) — no input buffer after 300ms")
                     return
                 }
@@ -217,6 +233,7 @@ class VideoDecoder {
         while (isRunning) {
             val idx = c.dequeueOutputBuffer(info, firstTimeout)
             firstTimeout = 0L
+            if (idx >= 0 && finishDelayMs > 0) Thread.sleep(finishDelayMs)
             when {
                 idx >= 0 -> {
                     c.releaseOutputBuffer(idx, true /* render */)
@@ -253,5 +270,10 @@ class VideoDecoder {
     companion object {
         private const val MAX_INPUT_BYTES  = 3840 * 2160 * 3 / 2
         private const val MIN_NAL_SIZE     = 5
+        /**
+         * In low-latency mode MediaTek decoders return a frame shortly before its last rows are written.
+         * Shown at once, blocks of the previous scene and white specks flash up at scene cuts.
+         */
+        private const val MTK_FINISH_DELAY_MS = 8L
     }
 }

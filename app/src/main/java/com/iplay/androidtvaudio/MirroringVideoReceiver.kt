@@ -1,6 +1,5 @@
 package com.iplay.androidtvaudio
 
-import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Process
 import android.util.Log
@@ -117,6 +116,8 @@ class MirroringVideoReceiver {
         var basePtsUs = -1L
         var lastPtsUs = 0L
         var cachedSpsPps: ByteArray? = null
+        // Parameter sets that no frame has carried to the decoder yet.
+        var newSpsPps = false
         var videoPktCount = 0
         var isHevc = false
         var configWidth = 1920
@@ -189,10 +190,11 @@ class MirroringVideoReceiver {
                             AirPlayService.onVideoSizeChanged?.invoke(w, h)
                             ensureDecoderReady(decoder, w, h, mime)
                             cachedSpsPps = if (isHevc) {
-                                parseAndFeedHvcC(payload, decoder)
+                                parseHvcC(payload)
                             } else {
-                                parseAndFeedAvcC(payload, decoder)
+                                parseAvcC(payload)
                             }
+                            newSpsPps = true
                         }
                     }
 
@@ -224,7 +226,9 @@ class MirroringVideoReceiver {
                             if (rawTimestamp == Long.MIN_VALUE) Log.v(TAG, "ts=$rawTimestamp")
 
                             videoPktCount++
-                            feedAvccNals(decrypted, ptsUs, decoder, cachedSpsPps, videoPktCount, isHevc)
+                            if (feedAvccNals(decrypted, ptsUs, decoder, cachedSpsPps, newSpsPps, videoPktCount, isHevc)) {
+                                newSpsPps = false
+                            }
                         }
                     }
 
@@ -270,7 +274,7 @@ class MirroringVideoReceiver {
             waited++
         }
         val validSurface = surface ?: return false
-        if (!decoder.isRunning || decoder.currentMimeType != mimeType || decoder.configuredSurface !== validSurface) {
+        if (!decoder.isRunning || decoder.isStuck || decoder.currentMimeType != mimeType || decoder.configuredSurface !== validSurface) {
             decoder.configure(validSurface, width.coerceAtLeast(64), height.coerceAtLeast(64), mimeType)
             decoder.start()
         }
@@ -414,7 +418,7 @@ class MirroringVideoReceiver {
 
     // ── H.264 avcC / AVCC Parsing ─────────────────────────────────────────────
 
-    private fun parseAndFeedAvcC(avcc: ByteArray, decoder: VideoDecoder): ByteArray? {
+    private fun parseAvcC(avcc: ByteArray): ByteArray? {
         if (avcc.size < 7) return null
         val spsPpsOut = ByteArrayOutputStream()
         var offset = 5
@@ -447,14 +451,10 @@ class MirroringVideoReceiver {
         }
 
         val csd = spsPpsOut.toByteArray()
-        if (csd.isNotEmpty()) {
-            decoder.decode(csd, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
-            return csd
-        }
-        return null
+        return csd.takeIf { it.isNotEmpty() }
     }
 
-    private fun parseAndFeedHvcC(hvcc: ByteArray, decoder: VideoDecoder): ByteArray? {
+    private fun parseHvcC(hvcc: ByteArray): ByteArray? {
         // Locate VPS marker 0xa0 0x00 0x01 0x00 inside AirPlay hvc1 config payload
         var ptr = -1
         for (i in 0..(hvcc.size - 6)) {
@@ -495,21 +495,26 @@ class MirroringVideoReceiver {
         }
 
         val csd = out.toByteArray()
-        if (csd.isNotEmpty()) {
-            decoder.decode(csd, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
-            return csd
-        }
-        return null
+        return csd.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * Sends one packet to the decoder and returns whether it was usable.
+     *
+     * Parameter sets travel in front of the first frame that follows them and of every keyframe,
+     * never as a buffer of their own (BUFFER_FLAG_CODEC_CONFIG): in low-latency mode MediaTek
+     * decoders freeze for good after a handful of those, and iOS sends new sets each time the
+     * phone is rotated. RotationTest reproduces it.
+     */
     private fun feedAvccNals(
         data: ByteArray,
         ptsUs: Long,
         decoder: VideoDecoder,
         cachedSpsPps: ByteArray?,
+        newSpsPps: Boolean,
         pktNum: Int,
         isHevc: Boolean = false
-    ) {
+    ): Boolean {
         // Pass 1: validate full packet NAL framing & forbidden_zero_bit before mutating or decoding
         var checkOff = 0
         while (checkOff + 4 <= data.size) {
@@ -521,7 +526,7 @@ class MirroringVideoReceiver {
                 if (pktNum <= 10) {
                     AirPlayDebugLog.log(TAG, "WARN pkt #$pktNum invalid NAL framing at off=$checkOff nalLen=$nalLen total=${data.size}; dropping")
                 }
-                return
+                return false
             }
             checkOff += 4 + nalLen
         }
@@ -529,7 +534,7 @@ class MirroringVideoReceiver {
             if (pktNum <= 10) {
                 AirPlayDebugLog.log(TAG, "WARN pkt #$pktNum trailing bytes ($checkOff != ${data.size}); dropping")
             }
-            return
+            return false
         }
 
         // Pass 2: convert 4-byte AVCC/HVCC length prefixes to Annex-B start codes in-place
@@ -563,7 +568,8 @@ class MirroringVideoReceiver {
             AirPlayDebugLog.log(TAG, "pkt #$pktNum size=${data.size} nals=$nalTypes")
         }
 
-        decoder.decode(data, 0, offset, ptsUs, 0, if (hasIdr) cachedSpsPps else null)
+        decoder.decode(data, 0, offset, ptsUs, 0, if (hasIdr || newSpsPps) cachedSpsPps else null)
+        return true
     }
 
     private fun readFloatLE(b: ByteArray, off: Int): Float =
