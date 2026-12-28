@@ -16,7 +16,7 @@ import kotlin.concurrent.thread
  * dedicated [VideoDecoderDrain] thread so decoded frames render immediately
  * without waiting for the next incoming network packet.
  */
-class VideoDecoder {
+class VideoDecoder(private val convertColors: Boolean = true) {
 
     private val TAG = "VideoDecoder"
     private val inputLock = Any()
@@ -37,6 +37,9 @@ class VideoDecoder {
     @Volatile
     var configuredSurface: Surface? = null
         private set
+
+    /** Converts colours on the GPU; null when the decoder renders to the display itself. */
+    private var renderer: YuvSurfaceRenderer? = null
 
     private var loggedFirstFrame = false
 
@@ -65,8 +68,9 @@ class VideoDecoder {
                     format.setInteger(MediaFormat.KEY_PRIORITY, 0)
                 }
                 val mc = MediaCodec.createDecoderByType(mimeType)
-                mc.configure(format, surface, null /* crypto */, 0 /* flags */)
                 codec = mc
+                renderer = if (convertColors) YuvSurfaceRenderer.create(surface) else null
+                mc.configure(format, renderer?.inputSurface ?: surface, null /* crypto */, 0 /* flags */)
                 Log.d(TAG, "Decoder configured ($mimeType): ${width}×$height")
             }
         }
@@ -131,6 +135,8 @@ class VideoDecoder {
                 Log.w(TAG, "release: ${e.message}")
             }
             codec = null
+            renderer?.release()
+            renderer = null
             configuredSurface = null
         }
     }
@@ -219,7 +225,8 @@ class VideoDecoder {
             firstTimeout = 0L
             when {
                 idx >= 0 -> {
-                    c.releaseOutputBuffer(idx, true /* render */)
+                    val render = { c.releaseOutputBuffer(idx, true /* render */) }
+                    renderer?.submit(render) ?: render()
                     if (!loggedFirstFrame) {
                         loggedFirstFrame = true
                         Log.i(TAG, "First decoded video frame rendered to Surface!")
@@ -231,6 +238,13 @@ class VideoDecoder {
                     val fmtMsg = "Output format: $outFmt"
                     Log.i(TAG, fmtMsg)
                     AirPlayDebugLog.log(TAG, fmtMsg)
+                    if (Build.VERSION.SDK_INT >= 24) {
+                        fun color(key: String) = if (outFmt.containsKey(key)) outFmt.getInteger(key) else 0
+                        renderer?.setColorInfo(
+                            range    = color(MediaFormat.KEY_COLOR_RANGE),
+                            standard = color(MediaFormat.KEY_COLOR_STANDARD)
+                        )
+                    }
                     val w = if (outFmt.containsKey("crop-right") && outFmt.containsKey("crop-left")) {
                         outFmt.getInteger("crop-right") - outFmt.getInteger("crop-left") + 1
                     } else if (outFmt.containsKey(MediaFormat.KEY_WIDTH)) {

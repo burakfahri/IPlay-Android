@@ -74,6 +74,9 @@ class MainActivity : ComponentActivity() {
             if (width > 0 && height > 0) {
                 runOnUiThread {
                     videoAspectRatio.value = width.toFloat() / height.toFloat()
+                    // YuvSurfaceRenderer draws at the surface's buffer size; without this that is
+                    // the 1080p UI size and 4K mirroring would be downscaled.
+                    surfaceViewRef?.holder?.setFixedSize(width, height)
                     isStreaming.value = true
                 }
             }
