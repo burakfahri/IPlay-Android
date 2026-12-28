@@ -360,13 +360,22 @@ class AudioReceiver {
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         } catch (_: Throwable) {}
         var frameIndex = 0L
+        val backlog = AudioBacklog()
         try {
+            // Opening the decoder can take over a second the first time, so do it before audio arrives.
+            synchronized(decoderLock) {
+                if (isRunning && gen == generation) ensureDecoderLocked(session?.audioCompressionType ?: 8)
+            }
+            // Whatever queued up meanwhile is already late.
+            dropOldest(audioQueue.size - AudioBacklog.KEEP)
+
             while (isRunning && gen == generation) {
                 val au = try {
                     audioQueue.poll(100, TimeUnit.MILLISECONDS)
                 } catch (_: InterruptedException) {
                     break
                 } ?: continue
+                dropOldest(backlog.excess(audioQueue.size))
 
                 val ct = session?.audioCompressionType ?: 8
                 val spf = if (ct == 4) 1024L else 480L
@@ -385,6 +394,12 @@ class AudioReceiver {
                 releaseDecoderLocked()
             }
         }
+    }
+
+    private fun dropOldest(count: Int) {
+        if (count <= 0) return
+        repeat(count) { audioQueue.poll() }
+        AirPlayDebugLog.log(TAG, "Skipped $count late audio packets to catch up")
     }
 
     private fun ensureDecoderLocked(compressionType: Int) {
@@ -506,5 +521,33 @@ class AudioReceiver {
             audioTrack?.release()
         } catch (_: Exception) {}
         audioTrack = null
+    }
+}
+
+/**
+ * Finds queued audio that playback will never work off by itself. Audio is played at the speed
+ * it arrives, so a queue that builds up during a stall would delay the sound for good.
+ *
+ * Packets also arrive in bursts, so only the lowest depth seen over [WINDOW] packets counts.
+ */
+internal class AudioBacklog {
+    private var lowest = Int.MAX_VALUE
+    private var seen = 0
+
+    /** Call once per packet with the packets still queued; returns how many to skip. */
+    fun excess(queued: Int): Int {
+        lowest = minOf(lowest, queued)
+        if (++seen < WINDOW) return 0
+        val stuck = lowest
+        lowest = Int.MAX_VALUE
+        seen = 0
+        return if (stuck > ALLOWED) stuck - KEEP else 0
+    }
+
+    companion object {
+        /** About half a second of AAC-ELD, whose packets last 11 ms. */
+        const val WINDOW = 46
+        const val ALLOWED = 8
+        const val KEEP = 3
     }
 }
