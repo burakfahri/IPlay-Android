@@ -19,7 +19,6 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
-import kotlin.math.pow
 
 /**
  * Receives AirPlay 2 RTP audio packets (type 96) on UDP port [Constants.AUDIO_PORT] (5002),
@@ -53,7 +52,6 @@ class AudioReceiver {
     // old receive thread notices, leaving it spinning on its closed socket.
     @Volatile private var generation = 0
     @Volatile private var session: RtspSessionState? = null
-    @Volatile private var currentVolumeGain = 1.0f
     @Volatile private var eaesKey: ByteArray? = null
     @Volatile private var eiv: ByteArray? = null
     @Volatile private var secretKeySpec: SecretKeySpec? = null
@@ -107,15 +105,13 @@ class AudioReceiver {
         updateKeys(updated)
     }
 
-    fun setVolumeDb(db: Float) {
-        val gain = if (db <= -144f) 0f else 10.0.pow((db / 20.0).toDouble()).toFloat().coerceIn(0f, 1f)
-        currentVolumeGain = gain
+    /** Brings a playing track to [SenderVolume]; new tracks start there by themselves. */
+    fun applyVolume() {
         synchronized(decoderLock) {
             try {
-                audioTrack?.setVolume(gain)
+                audioTrack?.setVolume(SenderVolume.gain)
             } catch (_: Exception) {}
         }
-        AirPlayDebugLog.log(TAG, "Audio volume set: ${db}dB -> gain=$gain")
     }
 
     fun stop() {
@@ -440,7 +436,7 @@ class AudioReceiver {
             AudioTrack.MODE_STREAM,
             AudioManager.AUDIO_SESSION_ID_GENERATE
         )
-        track.setVolume(currentVolumeGain)
+        track.setVolume(SenderVolume.gain)
         track.play()
         audioTrack = track
     }

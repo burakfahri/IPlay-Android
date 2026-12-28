@@ -20,10 +20,13 @@ class AirPlayReceiver(
 ) {
     private val TAG = "AirPlayReceiver"
 
+    private val prefs = context.getSharedPreferences("airplay_prefs", Context.MODE_PRIVATE)
+
+    init { SenderVolume.keepIn(prefs) }
+
     // Shared HAP pairing instance — mDNS advertises its public key,
     // and AirPlayControlServer uses it for pair-setup / pair-verify.
     private val hapPairing: HapPairing = run {
-        val prefs = context.getSharedPreferences("airplay_prefs", Context.MODE_PRIVATE)
         val savedHex = prefs.getString("ed25519_priv_hex", null)
         val savedBytes = if (savedHex != null && savedHex.length == 64) {
             savedHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -56,7 +59,7 @@ class AirPlayReceiver(
         onSessionReady   = { session -> onSessionReady(session) },
         onSessionEnded   = { session -> onSessionEnded(session) },
         onSessionUpdated = { session -> onSessionUpdated(session) },
-        onVolumeChange   = { db -> audioReceiver.setVolumeDb(db) }
+        onVolumeChange   = { audioReceiver.applyVolume() }
     )
 
     // Phase 3 components — created on demand when a session starts

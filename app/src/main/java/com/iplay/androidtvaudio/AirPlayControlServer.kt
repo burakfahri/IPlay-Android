@@ -30,7 +30,7 @@ class AirPlayControlServer(
     private val onSessionReady: (RtspSessionState) -> Unit = {},
     private val onSessionEnded: (RtspSessionState) -> Unit = {},
     private val onSessionUpdated: (RtspSessionState) -> Unit = {},
-    private val onVolumeChange: (Float) -> Unit = {}
+    private val onVolumeChange: () -> Unit = {}
 ) {
     private val TAG = "AirPlayControlServer"
 

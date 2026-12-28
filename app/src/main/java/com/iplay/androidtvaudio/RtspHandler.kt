@@ -27,7 +27,7 @@ class RtspHandler(
     private val onSessionReady: (RtspSessionState) -> Unit = {},
     private val onSessionEnded: (RtspSessionState) -> Unit = {},
     private val onSessionUpdated: (RtspSessionState) -> Unit = {},
-    private val onVolumeChange: (Float) -> Unit = {}
+    private val onVolumeChange: () -> Unit = {}
 ) {
     private val TAG = "RtspHandler"
 
@@ -564,7 +564,7 @@ class RtspHandler(
             "volume" -> RtspResponse.ok(
                 req.protocol, req.cseq,
                 sessionHeaders + mapOf("Content-Type" to "text/parameters"),
-                "volume: 0.000000\r\n"
+                String.format(java.util.Locale.US, "volume: %.6f\r\n", SenderVolume.db)
             )
             else -> RtspResponse.ok(req.protocol, req.cseq, sessionHeaders)
         }
@@ -574,14 +574,20 @@ class RtspHandler(
         val body = req.body
         val volMatch = Regex("volume:\\s*(-?\\d+(?:\\.\\d+)?)").find(body)
         if (volMatch != null) {
-            volMatch.groupValues[1].toFloatOrNull()?.let { db ->
-                onVolumeChange(db)
-            }
+            volMatch.groupValues[1].toFloatOrNull()?.let { setVolume(it) }
         }
         return RtspResponse.ok(
             req.protocol, req.cseq,
             session?.let { mapOf("Session" to it.sessionId) } ?: emptyMap()
         )
+    }
+
+    /** One level for everything we play: mirrored sound and AirPlay video. */
+    private fun setVolume(db: Float) {
+        AirPlayDebugLog.log(TAG, "Sender volume $db dB")
+        SenderVolume.db = db
+        onVolumeChange()
+        AirPlayVideo.player?.setVolume(SenderVolume.gain)
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────

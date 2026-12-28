@@ -36,6 +36,7 @@ class ExoVideoPlayer(private val context: Context) : VideoPlayer {
 
     private fun player(): ExoPlayer = exo ?: ExoPlayer.Builder(context).build().also { p ->
         exo = p
+        p.volume = SenderVolume.gain
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 log("state → ${stateName(state)}")
@@ -77,6 +78,10 @@ class ExoVideoPlayer(private val context: Context) : VideoPlayer {
 
     override fun seek(seconds: Double) {
         main.post { exo?.seekTo((seconds * 1000).toLong().coerceAtLeast(0)) }
+    }
+
+    override fun setVolume(gain: Float) {
+        main.post { exo?.volume = gain }
     }
 
     override fun stop() {
