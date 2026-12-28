@@ -8,6 +8,8 @@ interface VideoPlayer {
     fun play(url: String, startSeconds: Double)
     fun setRate(rate: Double)
     fun seek(seconds: Double)
+    /** 0 is silent, 1 full. */
+    fun setVolume(gain: Float)
     fun stop()
     /** The latest state, or null while nothing is loaded. Must not block on the main thread. */
     fun snapshot(): PlaybackSnapshot?

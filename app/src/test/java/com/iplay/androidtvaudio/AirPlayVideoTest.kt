@@ -16,6 +16,8 @@ class AirPlayVideoTest {
         override fun play(url: String, startSeconds: Double) { played = url to startSeconds }
         override fun setRate(rate: Double) { this.rate = rate }
         override fun seek(seconds: Double) { seek = seconds }
+        var volume: Float? = null
+        override fun setVolume(gain: Float) { volume = gain }
         override fun stop() { stopped++ }
         override fun snapshot() = PlaybackSnapshot(100.0, 12.5, 30.0, 1.0, true, false, false, true, false)
     }
